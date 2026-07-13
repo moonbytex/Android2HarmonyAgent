@@ -32,6 +32,8 @@ class BaseAgent:
         self._system_logged = False
         # Interceptors for send_message tool calls: list of callable(agent_name, prompt) -> bool
         self._send_message_interceptors = []
+        # Custom tools registered dynamically: dict[tool_name] -> handler callable
+        self._custom_tools: dict[str, Callable] = {}
 
     def _log_conversation_entry(self, entry: dict):
         """Append a single conversation entry to the JSONL file immediately."""
@@ -48,6 +50,17 @@ class BaseAgent:
         handled the interception (e.g. cleared the target agent's context).
         """
         self._send_message_interceptors.append(callback)
+
+    def register_custom_tool(self, tool_name: str, tool_def: dict, handler: Callable[[dict], str]):
+        """Register a custom tool that can be called by the LLM.
+
+        Args:
+            tool_name: Name of the tool (will appear in LLM's tool list)
+            tool_def: OpenAI function-calling format tool definition
+            handler: Handler function that receives args dict and returns string result
+        """
+        self._custom_tools[tool_name] = handler
+        self._tools = self._tools + [tool_def]
 
     def register_dispatch_fn(self, fn: Callable[[str, str], str], available_agents: list[str] = None):
         """Register a function to send messages to other agents.
@@ -154,6 +167,9 @@ class BaseAgent:
                             result = "版本开发完毕信号已收到，测试智能体上下文已清理，准备接受新版本测试任务。"
                         else:
                             result = self._dispatch_fn(args["agent_name"], args["prompt"])
+                    elif fn_name in self._custom_tools:
+                        # Execute custom tool handler
+                        result = self._custom_tools[fn_name](args)
                     else:
                         result = execute_tool(fn_name, args, self.work_dir)
 

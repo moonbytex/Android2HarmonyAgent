@@ -1,8 +1,9 @@
 from agents.code_comprehension import CodeComprehensionAgent
 from agents.code_generation import CodeGenerationAgent
 from agents.code_test import CodeTestAgent
+from agents.code_test_executor import CodeTestExecutorAgent
 from config.model_config import ModelConfig, create_client
-from core.conversation import ConversationManager
+from core.conversation import Conversation, ConversationManager
 import json
 import re
 from pathlib import Path
@@ -135,6 +136,93 @@ class Orchestrator:
             return False
 
         self.generation_agent.register_send_message_interceptor(_on_send_message)
+
+        # Register execute_test_case tool on test agent (planner)
+        # This tool spawns a fresh executor sub-agent for each test case
+        def _execute_test_case(args: dict) -> str:
+            """Create a fresh executor agent to run a single test case."""
+            test_case_number = args.get("test_case_number")
+            version = args.get("version")
+            project_name = args.get("project_name")
+
+            if not all([test_case_number, version, project_name]):
+                return "Error: execute_test_case requires test_case_number, version, and project_name"
+
+            print(f"\n  [Spawning executor for TC-{test_case_number} of {version}]")
+            _reasoning_started[0] = False
+
+            # Create a fresh conversation for this executor
+            executor_conversation = Conversation()
+
+            # Create executor agent
+            executor = CodeTestExecutorAgent(
+                client=self.client,
+                model_config=self.model_config,
+                conversation=executor_conversation,
+                work_dir=self.work_dir,
+            )
+
+            # Build prompt for executor
+            prompt = f"""请执行第 {test_case_number} 个测试用例。
+
+关键信息：
+- 项目名称：{project_name}
+- 鸿蒙项目路径：{project_name}_Harmony/
+- 测试版本：{version}
+- 测试用例文档：TestSpec/{version}.md
+- 测试报告文档：TestReport/{version}.md（如果存在，说明之前的测试结果）
+- 当前要执行的测试用例编号：TC-{test_case_number}
+
+请按照工作流程执行：
+1. 读取 TestSpec/{version}.md 了解所有测试用例
+2. 如果 TestReport/{version}.md 存在，读取了解之前的测试结果
+3. 只执行第 {test_case_number} 个测试用例
+4. 返回执行摘要（文本格式，不要写文件）"""
+
+            # Run executor and get result
+            result = executor.run(
+                prompt=prompt,
+                on_text=_on_text,
+                on_reasoning=_on_reasoning,
+                on_tool=_on_tool,
+            )
+
+            print(f"\n  [Executor for TC-{test_case_number} completed]")
+            return result
+
+        # Define the tool schema
+        execute_test_case_tool_def = {
+            "type": "function",
+            "function": {
+                "name": "execute_test_case",
+                "description": "启动一个独立的子智能体来执行单个测试用例。子智能体会读取测试文档、执行测试、返回文本摘要。每个子智能体只执行一个测试用例，执行完毕后其上下文（包含截图）会被丢弃。",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "test_case_number": {
+                            "type": "integer",
+                            "description": "测试用例编号（如 1, 2, 3）",
+                        },
+                        "version": {
+                            "type": "string",
+                            "description": "版本名（如 V1.0, V2.0）",
+                        },
+                        "project_name": {
+                            "type": "string",
+                            "description": "项目名称（如 Landing）",
+                        },
+                    },
+                    "required": ["test_case_number", "version", "project_name"],
+                },
+            },
+        }
+
+        # Register the tool on the test agent (planner)
+        self.test_agent.register_custom_tool(
+            "execute_test_case",
+            execute_test_case_tool_def,
+            _execute_test_case,
+        )
 
     def dispatch_to(self, agent_name: str, prompt: str, on_text=None, on_reasoning=None, on_tool=None) -> str:
         """Entry point for user commands to dispatch to an agent."""

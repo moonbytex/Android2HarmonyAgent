@@ -14,4 +14,5 @@ class CodeTestExecutorAgent(BaseAgent):
 
     def __init__(self, client, model_config, conversation, work_dir: str = "."):
         conversation.system_prompt = CODE_TEST_EXECUTOR_PROMPT
-        super().__init__(client, model_config, conversation, work_dir)
+        allowed_tools = ["read", "glob", "grep", "bash", "read_image", "find_component"]
+        super().__init__(client, model_config, conversation, work_dir, allowed_tools=allowed_tools)

@@ -173,11 +173,21 @@ class Orchestrator:
 - 测试报告文档：TestReport/{version}.md（如果存在，说明之前的测试结果）
 - 当前要执行的测试用例编号：TC-{test_case_number}
 
+应用信息：
+- bundleName：{project_name}_Harmony/AppScope/app.json5 中的 bundleName 字段
+- HAP 包位置：{project_name}_Harmony/entry/build/default/outputs/default/ 目录下的 .hap 文件
+
 请按照工作流程执行：
 1. 读取 TestSpec/{version}.md 了解所有测试用例
 2. 如果 TestReport/{version}.md 存在，读取了解之前的测试结果
 3. 只执行第 {test_case_number} 个测试用例
-4. 返回执行摘要（文本格式，不要写文件）"""
+4. 返回执行摘要（文本格式，不要写文件）
+
+重要提醒：
+- `find_component` 返回的坐标是绝对准确的，无需质疑
+- 模拟器反应速度非常快，操作后页面状态立即生效，不存在"正在加载中"的情况
+- 遇到任何错误（页面显示异常、操作无响应、崩溃等）立即标记 FAIL 并返回结果，**禁止反复尝试或多次截图确认**
+- 如果操作后页面没有任何变化，只能说明 APP 存在 BUG，立即标记 FAIL并结束测试，**禁止继续测试"""
 
             # Run executor and get result
             result = executor.run(

@@ -38,6 +38,7 @@ tests = [
     # ("codelinter", ("bash", {"command": r"codelinter C:\Users\HITSZ\Desktop\Android2HarmonyAgent\examples\Landing\Landing_Harmony"})),
     # ("hvigorw", ("bash", {"command": r"cd C:\Users\HITSZ\Desktop\Android2HarmonyAgent\examples\Landing\Landing_Harmony; hvigorw assembleHap"})),
     # ("hvigorw", ("bash", {"command": "cd C:\\Users\\HITSZ\\Desktop\\Android2HarmonyAgent\\examples\\Landing\\Landing_Harmony; hvigorw assembleHap"})),
+    # ("hdc", ("bash", {"command": "hdc list targets"})),
 
     # ── grep tests ──
     # # grep: search in a single file (content mode)

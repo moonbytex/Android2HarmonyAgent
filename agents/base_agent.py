@@ -19,12 +19,17 @@ class BaseAgent:
         conversation: Conversation,
         work_dir: str = ".",
         dispatch_fn: Optional[Callable[[str, str], str]] = None,
+        allowed_tools: Optional[list[str]] = None,
     ):
         self.client = client
         self.model_config = model_config
         self.conversation = conversation
         self.work_dir = work_dir
-        self._tools = get_tool_definitions()
+        all_tools = get_tool_definitions()
+        if allowed_tools is not None:
+            self._tools = [t for t in all_tools if t["function"]["name"] in allowed_tools]
+        else:
+            self._tools = all_tools
         self._dispatch_fn = dispatch_fn  # callable(agent_name, prompt) -> str
         # Conversation log file path for incremental JSONL persistence
         self._conv_log_path = Path(work_dir) / f"{self.name}_conversation.jsonl"

@@ -1,18 +1,37 @@
 from agents.base_agent import BaseAgent
-from config.agent_config import CODE_TEST_EXECUTOR_PROMPT
+from core.prompt_loader import load_prompt
 
 
 class CodeTestExecutorAgent(BaseAgent):
-    """Sub-agent that executes a single test case.
-
-    Each instance is created fresh for one test case execution,
-    accumulates screenshots in its own conversation context,
-    returns a text summary, then gets discarded.
-    """
-
     name = "code_test_executor"
+    temporary = True
 
-    def __init__(self, client, model_config, conversation, work_dir: str = "."):
-        conversation.system_prompt = CODE_TEST_EXECUTOR_PROMPT
-        allowed_tools = ["read", "glob", "grep", "bash", "read_image", "find_component"]
-        super().__init__(client, model_config, conversation, work_dir, allowed_tools=allowed_tools)
+    def __init__(
+        self,
+        client,
+        model_config,
+        conversation,
+        work_dir: str = ".",
+        project_name: str = "",
+        version: str = "",
+        run_store=None,
+        profile=None,
+        case: str = "",
+    ):
+        conversation.system_prompt = load_prompt(
+            "code_test_executor",
+            project_name=project_name,
+            work_dir=work_dir,
+            version=version,
+        )
+        super().__init__(
+            client,
+            model_config,
+            conversation,
+            work_dir,
+            project_name=project_name,
+            version=version,
+            run_store=run_store,
+            profile=profile,
+            case=case,
+        )

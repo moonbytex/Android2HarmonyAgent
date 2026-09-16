@@ -1,16 +1,36 @@
 from agents.base_agent import BaseAgent
-from config.agent_config import CODE_GENERATION_PROMPT
+from core.prompt_loader import load_prompt
 
 
 class CodeGenerationAgent(BaseAgent):
-    """Main agent that orchestrates the conversion process.
-
-    Reads comprehension docs, creates DevSpec.md and ImplSpec.md,
-    then generates the HarmonyOS project code.
-    """
-
     name = "code_generation"
 
-    def __init__(self, client, model_config, conversation, work_dir: str = "."):
-        conversation.system_prompt = CODE_GENERATION_PROMPT
-        super().__init__(client, model_config, conversation, work_dir)
+    def __init__(
+        self,
+        client,
+        model_config,
+        conversation,
+        work_dir: str = ".",
+        project_name: str = "",
+        version: str = "",
+        run_store=None,
+        profile=None,
+        case: str = "",
+    ):
+        conversation.system_prompt = load_prompt(
+            "code_generation",
+            project_name=project_name,
+            work_dir=work_dir,
+            version=version,
+        )
+        super().__init__(
+            client,
+            model_config,
+            conversation,
+            work_dir,
+            project_name=project_name,
+            version=version,
+            run_store=run_store,
+            profile=profile,
+            case=case,
+        )

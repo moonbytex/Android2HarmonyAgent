@@ -1,12 +1,33 @@
 from agents.base_agent import BaseAgent
-from config.agent_config import CODE_COMPREHENSION_PROMPT
+from core.prompt_loader import load_prompt
 
 
 class CodeComprehensionAgent(BaseAgent):
-    """Sub-agent that analyzes Android projects and generates markdown documentation."""
-
     name = "code_comprehension"
 
-    def __init__(self, client, model_config, conversation, work_dir: str = "."):
-        conversation.system_prompt = CODE_COMPREHENSION_PROMPT
-        super().__init__(client, model_config, conversation, work_dir)
+    def __init__(
+        self,
+        client,
+        model_config,
+        conversation,
+        work_dir: str = ".",
+        project_name: str = "",
+        version: str = "",
+        run_store=None,
+        profile=None,
+        case: str = "",
+    ):
+        conversation.system_prompt = load_prompt(
+            "code_comprehension", project_name=project_name, work_dir=work_dir
+        )
+        super().__init__(
+            client,
+            model_config,
+            conversation,
+            work_dir,
+            project_name=project_name,
+            version=version,
+            run_store=run_store,
+            profile=profile,
+            case=case,
+        )

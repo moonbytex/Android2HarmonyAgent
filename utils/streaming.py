@@ -1,5 +1,43 @@
-import json
 from typing import Generator, Optional
+
+from config.model_config import normalize_reasoning_effort
+
+
+def _reasoning_from_delta(delta) -> Optional[str]:
+    if delta is None:
+        return None
+    text = getattr(delta, "reasoning_content", None)
+    if text:
+        return text
+    reasoning = getattr(delta, "reasoning", None)
+    if reasoning is None:
+        return None
+    if isinstance(reasoning, str):
+        return reasoning
+    content = getattr(reasoning, "content", None)
+    if content:
+        return content
+    details = getattr(delta, "reasoning_details", None)
+    if isinstance(details, str):
+        return details
+    return None
+
+
+def _usage_dict(usage) -> dict:
+    if usage is None:
+        return {}
+    reasoning_tokens = 0
+    details = getattr(usage, "completion_tokens_details", None)
+    if details is not None:
+        reasoning_tokens = getattr(details, "reasoning_tokens", 0) or 0
+    if not reasoning_tokens:
+        reasoning_tokens = getattr(usage, "reasoning_tokens", 0) or 0
+    return {
+        "prompt_tokens": getattr(usage, "prompt_tokens", 0) or 0,
+        "completion_tokens": getattr(usage, "completion_tokens", 0) or 0,
+        "total_tokens": getattr(usage, "total_tokens", 0) or 0,
+        "reasoning_tokens": reasoning_tokens or 0,
+    }
 
 
 def stream_response(
@@ -7,58 +45,66 @@ def stream_response(
     model: str,
     messages: list[dict],
     tools: Optional[list[dict]] = None,
-    temperature: float = 0.7,
     max_tokens: int = 8192,
     enable_thinking: bool = True,
+    reasoning_effort: str = "xhigh",
 ) -> Generator[tuple[str, dict], None, None]:
-    """Stream response from OpenAI-compatible API.
+    """Stream a Chat Completions response from an OpenAI-compatible API.
 
-    Yields tuples of (chunk_type, data):
-      - ("reasoning", {"text": "..."}) for thinking/reasoning chunks
-      - ("content", {"text": "..."}) for text chunks
-      - ("tool_calls", {"tool_calls": [...]}) when a complete tool call is assembled
+    Yields (chunk_type, data):
+      - ("reasoning", {"text": "..."})
+      - ("content", {"text": "..."})
+      - ("tool_calls", {"tool_calls": [...]})
+      - ("reasoning_full", {"text": "..."})
+      - ("usage", {...})
     """
     kwargs = {
         "model": model,
         "messages": messages,
-        "temperature": temperature,
         "max_tokens": max_tokens,
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
     if tools:
         kwargs["tools"] = tools
 
-    extra_body = {"enable_thinking": enable_thinking}
+    reasoning_effort = normalize_reasoning_effort(reasoning_effort)
+    extra_body = {"enable_thinking": enable_thinking, "reasoning_effort": reasoning_effort}
     kwargs["extra_body"] = extra_body
 
-    response = client.chat.completions.create(**kwargs)
+    try:
+        response = client.chat.completions.create(reasoning_effort=reasoning_effort, **kwargs)
+    except TypeError:
+        response = client.chat.completions.create(**kwargs)
 
-    # Accumulators for tool calls and reasoning
     tool_call_accumulators: dict[int, dict] = {}
-    content_text = ""
-    reasoning_text = ""  # Accumulate full reasoning for storage
-    is_answering = False  # Track whether we've entered the response phase
+    reasoning_text = ""
+    is_answering = False
+    usage_data = {}
 
     for chunk in response:
-        delta = chunk.choices[0].delta if chunk.choices else None
+        if getattr(chunk, "usage", None):
+            usage_data = _usage_dict(chunk.usage)
+
+        choices = chunk.choices or []
+        if not choices:
+            continue
+
+        delta = choices[0].delta
         if delta is None:
             continue
 
-        # Streaming reasoning/thinking content — only before response phase
-        if hasattr(delta, "reasoning_content") and delta.reasoning_content is not None:
-            reasoning_text += delta.reasoning_content
+        piece = _reasoning_from_delta(delta)
+        if piece:
+            reasoning_text += piece
             if not is_answering:
-                yield ("reasoning", {"text": delta.reasoning_content})
-            # Do NOT continue — the transition chunk may also contain content
+                yield ("reasoning", {"text": piece})
 
-        # Streaming text content
         if delta.content is not None:
             if not is_answering:
                 is_answering = True
-            content_text += delta.content
             yield ("content", {"text": delta.content})
 
-        # Streaming tool calls
         if delta.tool_calls:
             for tc in delta.tool_calls:
                 index = tc.index
@@ -66,10 +112,7 @@ def stream_response(
                     tool_call_accumulators[index] = {
                         "id": tc.id or "",
                         "type": tc.type or "function",
-                        "function": {
-                            "name": "",
-                            "arguments": "",
-                        },
+                        "function": {"name": "", "arguments": ""},
                         "index": index,
                     }
                 acc = tool_call_accumulators[index]
@@ -85,10 +128,9 @@ def stream_response(
                 if tc.index:
                     acc["index"] = tc.index
 
-    # After stream is done, yield accumulated reasoning (full text for storage)
-    # and any accumulated tool calls
     if reasoning_text:
         yield ("reasoning_full", {"text": reasoning_text})
     if tool_call_accumulators:
-        tool_calls = list(tool_call_accumulators.values())
-        yield ("tool_calls", {"tool_calls": tool_calls})
+        yield ("tool_calls", {"tool_calls": list(tool_call_accumulators.values())})
+    if usage_data:
+        yield ("usage", usage_data)

@@ -25,3 +25,5 @@ Thumbs.db
 # Misc
 *.log
 .env
+_runs/
+tree.json

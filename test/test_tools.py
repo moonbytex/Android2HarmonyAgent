@@ -1,0 +1,337 @@
+"""Offline tests for filesystem, bash, and tool registry."""
+
+import base64
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from core.tools import execute_tool, get_tool_definitions
+from core.tools.bash import find_git_bash, to_posix
+from core.tools.deveco_ui import tool_deveco_ui
+from core.tools.fs import is_android_tree
+
+PNG_1x1 = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+def _git_bash_available() -> bool:
+    try:
+        find_git_bash()
+        return True
+    except FileNotFoundError:
+        return False
+
+
+class ToolRegistryTests(unittest.TestCase):
+    def test_tool_names(self):
+        names = [t["function"]["name"] for t in get_tool_definitions()]
+        self.assertEqual(
+            names,
+            ["read", "write", "glob", "grep", "edit", "bash", "deveco", "deveco_ui"],
+        )
+        self.assertNotIn("build_check", names)
+        self.assertNotIn("find_component", names)
+        self.assertNotIn("ui_action", names)
+
+    def test_descriptions_are_english(self):
+        for t in get_tool_definitions():
+            desc = t["function"]["description"]
+            self.assertIn("Purpose:", desc)
+            self.assertIn("When to use:", desc)
+            self.assertIn("Caveats:", desc)
+
+    def test_unknown_tool(self):
+        result = execute_tool("build_check", {"project_path": "x"}, work_dir=".")
+        self.assertIn("Unknown tool", result)
+
+
+class FilesystemToolTests(unittest.TestCase):
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.work = Path(self._tmp.name)
+
+    def tearDown(self):
+        self._tmp.cleanup()
+
+    def test_write_read_edit_grep_glob(self):
+        wd = str(self.work)
+        written = execute_tool(
+            "write",
+            {"file_path": "notes/hello.md", "content": "alpha\nsearch_target\nalpha\n"},
+            work_dir=wd,
+        )
+        self.assertIn("Successfully wrote", written)
+
+        text = execute_tool("read", {"file_path": "notes/hello.md"}, work_dir=wd)
+        self.assertIn("search_target", text)
+        self.assertIn("1\t", text)
+
+        edited = execute_tool(
+            "edit",
+            {
+                "file_path": "notes/hello.md",
+                "old_string": "search_target",
+                "new_string": "found_it",
+            },
+            work_dir=wd,
+        )
+        self.assertIn("Successfully edited", edited)
+
+        grep = execute_tool(
+            "grep",
+            {"pattern": "found_it", "path": ".", "output_mode": "content"},
+            work_dir=wd,
+        )
+        self.assertIn("found_it", grep)
+
+        globbed = execute_tool("glob", {"pattern": "**/*.md"}, work_dir=wd)
+        self.assertIn("hello.md", globbed.replace("\\", "/"))
+
+    def test_grep_count_is_per_file_total(self):
+        wd = str(self.work)
+        lines = ["keep"] * 49 + ["marker 未阅读 here", "other", "未阅读 again"]
+        execute_tool(
+            "write",
+            {"file_path": "list.md", "content": "\n".join(lines) + "\n"},
+            work_dir=wd,
+        )
+        counted = execute_tool(
+            "grep",
+            {"pattern": "未阅读", "path": "list.md", "output_mode": "count"},
+            work_dir=wd,
+        )
+        self.assertEqual(counted.strip(), "list.md:2")
+        self.assertNotIn("list.md:50", counted)
+        empty = execute_tool(
+            "grep",
+            {"pattern": "（未阅读）", "path": "list.md", "output_mode": "count"},
+            work_dir=wd,
+        )
+        self.assertIn("No matches", empty)
+
+    def test_grep_files_with_matches_is_labeled(self):
+        wd = str(self.work)
+        execute_tool(
+            "write",
+            {"file_path": "list.md", "content": "- a.kt（未阅读）\n"},
+            work_dir=wd,
+        )
+        named = execute_tool(
+            "grep",
+            {"pattern": "（未阅读）", "path": "list.md", "output_mode": "files_with_matches"},
+            work_dir=wd,
+        )
+        self.assertIn("Files with matches", named)
+        self.assertIn("list.md", named)
+        defaulted = execute_tool(
+            "grep",
+            {"pattern": "（未阅读）", "path": "list.md"},
+            work_dir=wd,
+        )
+        self.assertIn("（未阅读）", defaulted)
+        self.assertIn("a.kt", defaulted)
+
+    def test_edit_requires_unique_string(self):
+        wd = str(self.work)
+        execute_tool("write", {"file_path": "dup.txt", "content": "aa\naa\n"}, work_dir=wd)
+        result = execute_tool(
+            "edit",
+            {"file_path": "dup.txt", "old_string": "aa", "new_string": "bb"},
+            work_dir=wd,
+        )
+        self.assertIn("appears 2 times", result)
+
+    def test_android_tree_write_blocked(self):
+        android = self.work / "Demo_Android" / "src"
+        android.mkdir(parents=True)
+        self.assertTrue(is_android_tree(android / "Main.kt"))
+        result = execute_tool(
+            "write",
+            {"file_path": "Demo_Android/src/Main.kt", "content": "nope"},
+            work_dir=str(self.work),
+        )
+        self.assertIn("refusing to write", result)
+        self.assertFalse((android / "Main.kt").exists())
+
+    def test_runs_dir_is_blocked(self):
+        secret = self.work / "_runs" / "20260101_000000" / "state.json"
+        secret.parent.mkdir(parents=True)
+        secret.write_text('{"status": "running"}\n', encoding="utf-8")
+        wd = str(self.work)
+        read = execute_tool("read", {"file_path": "_runs/20260101_000000/state.json"}, work_dir=wd)
+        self.assertIn("refusing to access", read)
+        globbed = execute_tool("glob", {"pattern": "**/*", "path": "."}, work_dir=wd)
+        self.assertNotIn("state.json", globbed)
+        glob_runs = execute_tool("glob", {"pattern": "**/*", "path": "_runs"}, work_dir=wd)
+        self.assertIn("refusing to access", glob_runs)
+        grepped = execute_tool("grep", {"pattern": "running", "path": "."}, work_dir=wd)
+        self.assertNotIn("state.json", grepped)
+        grep_runs = execute_tool("grep", {"pattern": "running", "path": "_runs"}, work_dir=wd)
+        self.assertIn("refusing to access", grep_runs)
+        bash = execute_tool("bash", {"command": "cat _runs/20260101_000000/state.json"}, work_dir=wd)
+        self.assertIn("refusing to access", bash)
+
+    def test_list_md_unread_marker(self):
+        (self.work / "list.md").write_text(
+            "## 语义逻辑类文件\n\n- app/Main.kt（未阅读）\n",
+            encoding="utf-8",
+        )
+        (self.work / "app").mkdir()
+        (self.work / "app" / "Main.kt").write_text("fun main() {}\n", encoding="utf-8")
+        execute_tool(
+            "read",
+            {"file_path": "app/Main.kt"},
+            work_dir=str(self.work),
+            update_list_md=True,
+        )
+        text = (self.work / "list.md").read_text(encoding="utf-8")
+        self.assertNotIn("（未阅读）", text)
+
+    def test_read_image_returns_multimodal_dict(self):
+        png = self.work / "icon.png"
+        png.write_bytes(PNG_1x1)
+        result = execute_tool("read", {"file_path": "icon.png"}, work_dir=str(self.work))
+        self.assertIsInstance(result, list)
+        images = [item for item in result if isinstance(item, dict) and item.get("type") == "image"]
+        self.assertEqual(len(images), 1)
+        self.assertEqual(images[0]["mime"], "image/png")
+        self.assertTrue(images[0]["data"])
+
+    def test_read_missing_file(self):
+        result = execute_tool("read", {"file_path": "nope.txt"}, work_dir=str(self.work))
+        self.assertIn("File not found", result)
+
+    def test_empty_bash_command(self):
+        result = execute_tool("bash", {"command": "  "}, work_dir=str(self.work))
+        self.assertIn("empty command", result)
+
+
+@unittest.skipUnless(_git_bash_available(), "Git Bash is not installed")
+class GitBashToolTests(unittest.TestCase):
+    def test_echo(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = execute_tool("bash", {"command": "echo hello_git_bash"}, work_dir=tmp)
+            self.assertIn("exit_code: 0", result)
+            self.assertIn("hello_git_bash", result)
+
+    def test_nonzero_exit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result = execute_tool("bash", {"command": "exit 7"}, work_dir=tmp)
+            self.assertIn("exit_code: 7", result)
+
+    def test_to_posix_drive(self):
+        posix = to_posix(Path(r"C:\Users\demo"))
+        self.assertTrue(posix.startswith("/c/"))
+        self.assertNotIn("\\", posix)
+
+    def test_deveco_quote_windows_path(self):
+        from core.tools.deveco import _quote
+
+        quoted = _quote(r"C:\Users\demo\file.png")
+        self.assertTrue(quoted.startswith('"') and quoted.endswith('"'))
+        drive = _quote("C:/Users/demo/file.png")
+        self.assertEqual(drive, '"C:/Users/demo/file.png"')
+
+
+class DevEcoUiValidationTests(unittest.TestCase):
+    def test_invalid_action(self):
+        result = tool_deveco_ui(action="pinch", work_dir=".")
+        self.assertEqual(result.get("type"), "error")
+
+    def test_click_requires_coordinates(self):
+        result = tool_deveco_ui(action="click", work_dir=".")
+        self.assertEqual(result.get("type"), "error")
+        self.assertIn("x and y", result.get("content", ""))
+
+    def test_key_event_rejects_unknown_key(self):
+        result = tool_deveco_ui(action="key_event", key="Power", work_dir=".")
+        self.assertEqual(result.get("type"), "error")
+        self.assertIn("Home", result.get("content", ""))
+
+    def test_dircfling_requires_direction(self):
+        result = tool_deveco_ui(action="dircfling", work_dir=".")
+        self.assertEqual(result.get("type"), "error")
+
+    def test_screenshot_command_uses_quoted_forward_slash_path(self):
+        from unittest.mock import patch
+
+        captured = {}
+
+        def fake_bash(command, cwd, timeout=120, max_bytes=65536):
+            captured["command"] = command
+            return {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+                "duration_ms": 1,
+                "truncated": False,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("core.tools.deveco.run_git_bash", side_effect=fake_bash):
+                tool_deveco_ui(action="screenshot", screenshot_name="click", work_dir=tmp)
+        cmd = captured["command"]
+        self.assertIn("--path", cmd)
+        self.assertNotIn("--path C:\\", cmd)
+        self.assertRegex(cmd, r'--path "[A-Za-z]:/')
+
+    def test_screenshot_recovers_file_written_to_cli_path(self):
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as tmp:
+            work = Path(tmp) / "work"
+            work.mkdir()
+            wrong = Path(tmp) / "VS Code" / "Usersbroonimagesclick.png"
+            wrong.parent.mkdir(parents=True)
+            wrong.write_bytes(PNG_1x1)
+
+            def fake_cli(args, cwd, timeout=30, max_bytes=8192):
+                return {
+                    "exit_code": 0,
+                    "stdout": f"\x1b[32mScreenshot saved to {wrong}\x1b[39m",
+                    "stderr": "",
+                    "duration_ms": 1,
+                    "truncated": False,
+                }
+
+            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+                result = tool_deveco_ui(
+                    action="screenshot",
+                    screenshot_name="click",
+                    work_dir=str(work),
+                )
+            self.assertEqual(result.get("type"), "image")
+            self.assertTrue((work / "images" / "click.png").exists())
+
+    def test_click_also_requests_screenshot_after_action(self):
+        from unittest.mock import patch
+
+        calls = []
+
+        def fake_cli(args, cwd, timeout=30, max_bytes=8192):
+            calls.append(list(args))
+            return {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+                "duration_ms": 1,
+                "truncated": False,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+                tool_deveco_ui(action="click", x=10, y=20, screenshot_name="step1", work_dir=tmp)
+        self.assertGreaterEqual(len(calls), 2)
+        self.assertEqual(calls[0][:2], ["ui", "click"])
+        self.assertEqual(calls[1][:3], ["ui", "screenshot", "--path"])
+        self.assertNotIn("\\", calls[1][3])
+
+
+if __name__ == "__main__":
+    unittest.main()

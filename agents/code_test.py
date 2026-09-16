@@ -1,16 +1,36 @@
 from agents.base_agent import BaseAgent
-from config.agent_config import CODE_TEST_PROMPT
+from core.prompt_loader import load_prompt
 
 
 class CodeTestAgent(BaseAgent):
-    """Sub-agent that tests the generated HarmonyOS project against specifications.
-
-    Currently a stub - implementation to be added later.
-    """
-
     name = "code_test"
 
-    def __init__(self, client, model_config, conversation, work_dir: str = "."):
-        conversation.system_prompt = CODE_TEST_PROMPT
-        allowed_tools = ["read", "write", "glob", "grep", "edit", "bash", "read_image"]
-        super().__init__(client, model_config, conversation, work_dir, allowed_tools=allowed_tools)
+    def __init__(
+        self,
+        client,
+        model_config,
+        conversation,
+        work_dir: str = ".",
+        project_name: str = "",
+        version: str = "",
+        run_store=None,
+        profile=None,
+        case: str = "",
+    ):
+        conversation.system_prompt = load_prompt(
+            "code_test",
+            project_name=project_name,
+            work_dir=work_dir,
+            version=version,
+        )
+        super().__init__(
+            client,
+            model_config,
+            conversation,
+            work_dir,
+            project_name=project_name,
+            version=version,
+            run_store=run_store,
+            profile=profile,
+            case=case,
+        )

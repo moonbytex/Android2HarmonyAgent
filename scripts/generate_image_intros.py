@@ -36,6 +36,7 @@ if str(PROJECT_ROOT) not in sys.path:
 
 from agents.image_intro import ImageIntroAgent  # noqa: E402
 from config.model_config import ModelConfig, create_client, normalize_reasoning_effort  # noqa: E402
+from runtime.run_store import RunStore  # noqa: E402
 
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".gif", ".webp"}
 
@@ -47,22 +48,23 @@ def natural_sort_key(path: Path):
 
 
 def build_prompt(screenshot_rel: str, output_rel: str) -> str:
-    return f"""请为一张安卓项目截图生成文字介绍。
-- 截图路径：{screenshot_rel}
-- 项目概述：FuncSpec/overview.md
-- 输出文件：{output_rel}
+    return f"""Write a text intro for one Android screenshot.
+- Screenshot: {screenshot_rel}
+- Overview: FuncSpec/overview.md
+- Output: {output_rel}
 
 1. read FuncSpec/overview.md
-2. read 上述截图
-3. 对照 overview 判定所属页面
-4. write 至上述输出文件（对应页面、UI 布局描述、关键组件）
+2. read the screenshot above
+3. Match it to a page in the overview
+4. write the intro (page, UI layout, key components) to the output file
 
-只阅读这一张截图。介绍须写明可见组件文字与位置。
+Read only this one screenshot. The intro must include visible component text and positions.
 """
 
 
 def describe_one(client, model_config, work_dir: Path, screenshot: Path,
-                 output_dir: Path, log_dir: Path, project_name: str = "") -> tuple:
+                 output_dir: Path, log_dir: Path, project_name: str = "",
+                 run_store=None) -> tuple:
     """运行一个截图介绍子智能体。返回 (截图名, 是否成功, 结果摘要)。"""
     stem = screenshot.stem
     try:
@@ -77,10 +79,13 @@ def describe_one(client, model_config, work_dir: Path, screenshot: Path,
         model_config=model_config,
         work_dir=str(work_dir),
         project_name=project_name or "",
+        run_store=run_store,
+        case=stem,
     )
-    log_dir.mkdir(parents=True, exist_ok=True)
-    agent._conv_log_path = log_dir / f"{stem}.jsonl"
-    agent._conv_log_path.parent.mkdir(parents=True, exist_ok=True)
+    if run_store is None:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        agent._conv_log_path = log_dir / f"{stem}.jsonl"
+        agent._conv_log_path.parent.mkdir(parents=True, exist_ok=True)
 
     try:
         result = agent.run(build_prompt(screenshot_rel, output_rel))
@@ -111,7 +116,9 @@ def main():
     output_dir = Path(args.output_dir).resolve() if args.output_dir else work_dir / "FuncSpec" / "page_images"
     log_dir = work_dir / "image_intro_logs"
     run_dir = os.environ.get("A2H_RUN_DIR", "")
+    run_store = None
     if run_dir:
+        run_store = RunStore.load(Path(run_dir))
         log_dir = Path(run_dir) / "agents" / "image_intro"
 
     if not screenshots_dir.exists():
@@ -169,7 +176,7 @@ def main():
     with ThreadPoolExecutor(max_workers=max(1, args.max_workers)) as pool:
         futures = {
             pool.submit(
-                describe_one, client, model_config, work_dir, shot, output_dir, log_dir, project_name
+                describe_one, client, model_config, work_dir, shot, output_dir, log_dir, project_name, run_store
             ): shot
             for shot in pending
         }

@@ -211,12 +211,12 @@ class Orchestrator:
     def run_comprehension(self, on_text=None, on_reasoning=None, on_tool=None) -> str:
         script_path = (PROJECT_ROOT / "scripts" / "generate_image_intros.py").as_posix()
         work_posix = Path(self.work_dir).resolve().as_posix()
-        prompt = f"""请分析 '{self.project_name}_Android/'，按系统提示词执行工作流程。
-- 项目名称：{self.project_name}
-- 安卓工程：{self.project_name}_Android/
-- 截图目录：Android_images/
-- 截图介绍程序：python "{script_path}" --work-dir "{work_posix}"
-- 产出：list.md、FuncSpec/、DevSpec.md"""
+        prompt = f"""Please analyze '{self.project_name}_Android/' and follow the system prompt.
+- Project name: {self.project_name}
+- Android project: {self.project_name}_Android/
+- Screenshot directory: Android_images/
+- Screenshot-intro program: python "{script_path}" --work-dir "{work_posix}"
+- Outputs: list.md, FuncSpec/, DevSpec.md"""
         print(f"\n[Prompt to code_comprehension]\n{prompt}")
         if self.run_store is not None:
             self.run_store.save_state(phase="comprehension")
@@ -251,7 +251,7 @@ class Orchestrator:
             self.current_version = version
             self._last_signal = None
             if self.run_store is not None:
-                self.run_store.save_state(current_version=version, phase="generation")
+                self.run_store.save_state(current_version=version, phase="generation", status="running")
                 self.run_store.emit("version_started", version=version)
 
             resumed_here = resume and version == versions[start_index] and self._try_resume_generation(version, run_kwargs)
@@ -260,13 +260,13 @@ class Orchestrator:
             else:
                 self._create_fresh_generation_agent(version)
                 self._reset_test_agent(version)
-                prompt = f"""请开发 {version} 版本。
-- 项目名称：{self.project_name}
-- 鸿蒙工程：{self.project_name}_Harmony/
-- 参考文档：DevSpec.md、FuncSpec/、ImplSpec.md、ProgSpec.md、list.md
-- 当前版本：{version}
+                prompt = f"""Please implement {version}.
+- Project name: {self.project_name}
+- HarmonyOS project: {self.project_name}_Harmony/
+- Reference docs: DevSpec.md, FuncSpec/, ImplSpec.md, ProgSpec.md, list.md
+- Current version: {version}
 
-完成时 send_message(kind=signal) 发送「{version} 版本开发完成」，并在最终回复中重复该句。"""
+When finished, send_message(kind=signal) with "{version} development complete", and repeat that sentence in the final reply."""
                 result = self.generation_agent.run(prompt, **run_kwargs)
 
             status = self._version_end_status(version, result)

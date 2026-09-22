@@ -14,7 +14,11 @@ def validate_comprehension_artifacts(work_dir: str) -> list[str]:
         errors.append("missing list.md")
     else:
         text = list_md.read_text(encoding="utf-8", errors="replace")
-        unread = [ln.strip() for ln in text.splitlines() if "（未阅读）" in ln]
+        unread = [
+            ln.strip()
+            for ln in text.splitlines()
+            if "(unread)" in ln or "（未阅读）" in ln
+        ]
         if unread:
             errors.append(f"list.md still has {len(unread)} unread file(s)")
 

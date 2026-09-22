@@ -6,7 +6,7 @@ from typing import Callable, Optional
 from config.agent_profiles import AgentProfile, get_profile
 from core.conversation import Conversation
 from core.tools import execute_tool, get_tool_definitions
-from utils.tokens import count_messages_tokens, count_text, count_tool_calls
+from utils.tokens import count_text, count_tool_calls
 
 
 def _image_to_api_parts(result: dict) -> list:
@@ -83,6 +83,9 @@ def is_retryable_llm_error(exc: BaseException) -> bool:
         "timed out" in text
         or "timeout" in text
         or "connection error" in text
+        or "connection reset" in text
+        or "peer closed" in text
+        or "incomplete chunked" in text
         or "rate limit" in text
         or "throttl" in text
         or "429" in text
@@ -250,7 +253,7 @@ class BaseAgent:
                     "When to use: ask code_test to test a version, ask code_test_executor "
                     "to run one case, or emit a version-end signal. "
                     "Caveats: include a short conclusion AND paths to spec files. "
-                    "kind=signal for '{version} 版本开发完成' or '{version} 达修复上限，跳过'; "
+                    "kind=signal for '{version} development complete' or '{version} repair limit reached, skip'; "
                     "the test agent does not run cases on a signal."
                 ),
                 "parameters": {
@@ -335,6 +338,7 @@ class BaseAgent:
                     self._round_index,
                     output_tokens=output_tokens,
                     reasoning_tokens=reasoning_tokens,
+                    case=self.case,
                 )
 
             if tool_calls:
@@ -381,7 +385,7 @@ class BaseAgent:
                             if new_prompt is not None:
                                 effective_prompt = new_prompt
                         if intercepted:
-                            result = "版本结束信号已收到。"
+                            result = "Version-end signal received."
                         else:
                             try:
                                 result = self._dispatch_fn(
@@ -406,7 +410,9 @@ class BaseAgent:
                     if isinstance(result, dict) and result.get("type") == "error":
                         ok = False
                     if self.run_store is not None:
-                        self.run_store.record_tool(self.name, self.version, fn_name, tool_ms, ok=ok)
+                        self.run_store.record_tool(
+                            self.name, self.version, fn_name, tool_ms, ok=ok, case=self.case,
+                        )
 
                     api_content = tool_result_to_api_content(result)
                     self.conversation.add_tool_result(tool_call_id, api_content)
@@ -415,7 +421,6 @@ class BaseAgent:
                         "content": api_content,
                         "tool_call_id": tool_call_id,
                     })
-                self._record_context_tokens()
                 continue
 
             if content_text:
@@ -430,7 +435,6 @@ class BaseAgent:
                     "reasoning_content": reasoning_content if reasoning_content else None,
                 })
                 final_text = content_text
-            self._record_context_tokens()
             break
 
         return final_text
@@ -457,12 +461,6 @@ class BaseAgent:
         if reasoning <= 0:
             reasoning = count_text(reasoning_content or "")
         return output, reasoning
-
-    def _record_context_tokens(self):
-        if self.run_store is None:
-            return
-        n = count_messages_tokens(self.conversation.to_api_messages())
-        self.run_store.record_context(self.name, n)
 
     def _stream(self, messages: list[dict]):
         from utils.streaming import stream_response

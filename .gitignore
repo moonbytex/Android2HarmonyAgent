@@ -27,3 +27,13 @@ Thumbs.db
 .env
 _runs/
 tree.json
+
+# 其它
+记录.txt
+命令.txt
+安卓项目集/
+中文提示词/
+项目介绍.html
+.workbuddy/
+scripts/name_images.py
+eval/

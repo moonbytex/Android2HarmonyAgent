@@ -5,9 +5,9 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Optional
 
-# "V1.0 版本开发完成" / "V1.0 版本开发完毕" / "V1.0 达修复上限"
+# "V1.0 development complete" / "V1.0 repair limit reached, skip"
 _SIGNAL_RE = re.compile(
-    r"(V[\d.]+)\s*(?:版本开发(?:完毕|完成)|达修复上限)"
+    r"(V[\d.]+)\s*(?:development complete|repair limit reached|版本开发(?:完毕|完成)|达修复上限)"
 )
 
 
@@ -23,7 +23,7 @@ def parse_version_signal(text: str) -> Optional[tuple[str, str]]:
     if not m:
         return None
     version = m.group(1)
-    status = "skipped" if "达修复上限" in m.group(0) else "completed"
+    status = "skipped" if ("repair limit" in m.group(0) or "达修复上限" in m.group(0)) else "completed"
     return version, status
 
 

@@ -32,10 +32,12 @@ from runtime.spec_gate import validate_comprehension_artifacts
 
 class MailboxTests(unittest.TestCase):
     def test_completed_signal(self):
+        self.assertEqual(parse_version_signal("V1.0 development complete"), ("V1.0", "completed"))
+        self.assertEqual(parse_version_signal("note V2.0 development complete"), ("V2.0", "completed"))
         self.assertEqual(parse_version_signal("V1.0 版本开发完成"), ("V1.0", "completed"))
-        self.assertEqual(parse_version_signal("请注意 V2.0 版本开发完毕"), ("V2.0", "completed"))
 
     def test_skipped_signal(self):
+        self.assertEqual(parse_version_signal("V1.0 repair limit reached, skip"), ("V1.0", "skipped"))
         self.assertEqual(parse_version_signal("V1.0 达修复上限，跳过"), ("V1.0", "skipped"))
 
     def test_non_signal(self):
@@ -68,7 +70,7 @@ class SpecGateTests(unittest.TestCase):
     def test_unread_files_fail(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / "list.md").write_text("- app/Main.kt（未阅读）\n", encoding="utf-8")
+            (root / "list.md").write_text("- app/Main.kt (unread)\n", encoding="utf-8")
             pages = root / "FuncSpec" / "pages"
             pages.mkdir(parents=True)
             (root / "FuncSpec" / "overview.md").write_text("# o\n", encoding="utf-8")
@@ -87,16 +89,16 @@ class RunStoreTests(unittest.TestCase):
             store.emit("agent_started", agent="code_comprehension")
             store.record_llm_round(
                 "code_comprehension", "",
-                {"completion_tokens": 2, "reasoning_tokens": 1}, 15, 1,
+                {"prompt_tokens": 98, "completion_tokens": 2, "total_tokens": 100, "reasoning_tokens": 1},
+                15, 1,
                 output_tokens=2, reasoning_tokens=1,
             )
             store.record_llm_round(
                 "code_comprehension", "",
-                {"completion_tokens": 3, "reasoning_tokens": 1}, 20, 2,
+                {"prompt_tokens": 197, "completion_tokens": 3, "total_tokens": 200, "reasoning_tokens": 1},
+                20, 2,
                 output_tokens=3, reasoning_tokens=1,
             )
-            store.record_context("code_comprehension", 40)
-            store.record_context("code_comprehension", 80)
             store.snapshot_artifacts("after_comprehension")
             self.assertTrue((store.root / "events.jsonl").exists())
             self.assertTrue((store.root / "artifacts" / "after_comprehension" / "DevSpec.md").exists())
@@ -104,11 +106,46 @@ class RunStoreTests(unittest.TestCase):
             bucket = metrics["agents"]["code_comprehension"]
             self.assertEqual(bucket["output_tokens"], 5)
             self.assertEqual(bucket["reasoning_tokens"], 2)
-            self.assertEqual(bucket["context_tokens"], 80)
+            self.assertEqual(bucket["context_tokens"], 200)
             self.assertEqual(bucket["llm_rounds"], 2)
             store.mark_finished()
             self.assertEqual(store.load_state()["status"], "finished")
             self.assertIsNone(RunStore.latest_unfinished(str(root)))
+
+    def test_metrics_by_version_case_and_image(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = RunStore.create(str(tmp), "convert")
+            store.record_llm_round(
+                "code_generation", "V1.0",
+                {"prompt_tokens": 900, "completion_tokens": 100, "total_tokens": 1000},
+                11, 1, output_tokens=100,
+            )
+            store.record_llm_round(
+                "code_test_executor", "V1.0",
+                {"prompt_tokens": 4800, "completion_tokens": 200, "total_tokens": 5000},
+                22, 1, output_tokens=200, case="TC-1",
+            )
+            store.record_tool("code_test_executor", "V1.0", "deveco_ui", 5, case="TC-1")
+            store.record_llm_round(
+                "image_intro", "",
+                {"prompt_tokens": 770, "completion_tokens": 30, "total_tokens": 800},
+                8, 1, output_tokens=30, case="Screenshot_1",
+            )
+            metrics = store.load_metrics()
+            self.assertEqual(metrics["agents"]["code_generation"]["context_tokens"], 1000)
+            self.assertEqual(metrics["versions"]["V1.0"]["code_generation"]["context_tokens"], 1000)
+            self.assertEqual(metrics["versions"]["V1.0"]["code_test_executor"]["TC-1"]["context_tokens"], 5000)
+            self.assertEqual(metrics["versions"]["V1.0"]["code_test_executor"]["TC-1"]["tool_calls"], 1)
+            self.assertEqual(metrics["agents"]["code_test_executor"]["tool_calls"], 1)
+            self.assertEqual(metrics["image_intros"]["Screenshot_1"]["context_tokens"], 800)
+            self.assertEqual(metrics["agents"]["image_intro"]["output_tokens"], 30)
+            self.assertTrue((store.root / "agents" / "code_generation" / "V1.0" / "spans.jsonl").exists())
+            self.assertTrue(
+                (store.root / "agents" / "code_test_executor" / "V1.0" / "TC-1" / "spans.jsonl").exists()
+            )
+            self.assertTrue(
+                (store.root / "agents" / "image_intro" / "Screenshot_1" / "spans.jsonl").exists()
+            )
 
     def test_generate_reattaches_analyzed_run(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -120,8 +157,8 @@ class RunStoreTests(unittest.TestCase):
             self.assertEqual(latest.run_id, store.run_id)
             self.assertTrue(latest.awaiting_generate())
             latest.continue_command("generate")
-            self.assertEqual(latest.load_state()["status"], "running")
-            self.assertEqual(latest.read_json(latest.manifest_path)["commands"], ["analyze", "generate"])
+            latest.save_state(phase="generation", current_version="V1.0", completed_versions=["V1.0"])
+            self.assertFalse(latest.awaiting_generate())
             latest.mark_finished()
             self.assertFalse(RunStore.latest(str(tmp)).awaiting_generate())
 
@@ -190,7 +227,18 @@ class PromptAndProfileTests(unittest.TestCase):
         self.assertNotIn("build_check", text)
         self.assertIn("Git Bash", text)
         self.assertIn("API Level 24", text)
-        self.assertIn("### 阶段 1", text)
+        self.assertIn("all passed", text)
+        self.assertIn("development complete", text)
+        self.assertIn("repair limit reached, skip", text)
+        self.assertIn("attempt 2/3", text)
+        self.assertIn("Run: full", text)
+        self.assertIn("Run: retest", text)
+        self.assertIn("Changed files", text)
+        self.assertIn("Changed features/pages", text)
+        self.assertIn("Intended fixes", text)
+        self.assertNotIn("After a fix round, still request a full retest", text)
+        self.assertNotIn("Request tests at most 3 times for the same version", text)
+        self.assertIn("### Stage 1", text)
         self.assertIn("ImplSpec.md", text)
         self.assertNotIn("PlanSpec.md", text)
         self.assertNotIn("编排层", text)
@@ -199,13 +247,13 @@ class PromptAndProfileTests(unittest.TestCase):
 
     def test_comprehension_prompt_requires_sequential_versions(self):
         text = load_prompt("code_comprehension", project_name="Landing", work_dir="W")
-        self.assertIn("## V1.0 - 简述", text)
-        self.assertIn("## V2.0 - 简述", text)
-        self.assertIn("连续递增", text)
-        self.assertIn("截图", text)
-        self.assertIn("不写声音", text)
-        self.assertIn("全应用回归", text)
-        self.assertIn("### 阶段 1", text)
+        self.assertIn("## V1.0 - Summary", text)
+        self.assertIn("## V2.0 - Summary", text)
+        self.assertIn("incremented consecutively", text)
+        self.assertIn("screenshot", text)
+        self.assertIn("Do not include audio", text)
+        self.assertIn("(unread)", text)
+        self.assertIn("### Stage 1", text)
         self.assertNotIn("编排层", text)
         self.assertNotIn("听不见声音", text)
 
@@ -231,18 +279,35 @@ class PromptAndProfileTests(unittest.TestCase):
 
     def test_test_and_executor_prompts(self):
         test_text = load_prompt("code_test", project_name="Landing", version="V1.0")
-        self.assertIn("### 阶段 4", test_text)
-        self.assertIn("最后一轮回复", test_text)
+        self.assertIn("### Stage 4", test_text)
+        self.assertIn("last-turn reply", test_text)
         self.assertNotIn("向代码生成智能体返回", test_text)
-        self.assertIn("禁止使用 `deveco_ui`", test_text)
+        self.assertIn("Do not use `deveco_ui`", test_text)
+        self.assertIn("all passed", test_text)
+        self.assertIn("X/Y passed", test_text)
+        self.assertIn("SKIPPED", test_text)
+        self.assertIn("FLAKE", test_text)
+        self.assertIn("carried", test_text)
+        self.assertIn("Run: retest", test_text)
+        self.assertIn("Do not clear", test_text)
+        self.assertNotIn("all cases from the start", test_text)
+        self.assertNotIn("Clear `TestReport", test_text)
+        self.assertNotIn("FAIL → stop remaining cases", test_text)
         exec_text = load_prompt("code_test_executor")
-        self.assertIn("坐标来自 PageMap", exec_text)
+        self.assertIn("PageMap", exec_text)
         self.assertNotIn("无 id", exec_text)
+        self.assertIn("FLAKE", exec_text)
+        self.assertIn("black screen", exec_text)
+        self.assertIn("steps", exec_text)
+        self.assertIn("2 retries", exec_text)
+        self.assertIn("swipe had no effect", exec_text)
+        self.assertIn("action miss", exec_text)
+        self.assertNotIn("Every `deveco_ui` call must set `screenshot_name`", exec_text)
         intro = load_prompt("image_intro", project_name="Landing")
         self.assertNotIn("`grep`", intro)
         self.assertNotIn("交互要点", intro)
         self.assertNotIn("判断依据", intro)
-        self.assertIn("### 阶段 1", intro)
+        self.assertIn("### Stage 1", intro)
         intro_user = (ROOT / "scripts" / "generate_image_intros.py").read_text(encoding="utf-8")
         self.assertNotIn("交互要点", intro_user)
         self.assertNotIn("判断依据", intro_user)
@@ -278,7 +343,7 @@ class ConversationHelperTests(unittest.TestCase):
             path.write_text(
                 json.dumps({"role": "system", "content": "sys"}, ensure_ascii=False) + "\n"
                 + json.dumps({"role": "user", "content": "hi"}, ensure_ascii=False) + "\n"
-                + json.dumps({"role": "assistant", "content": "V1.0 版本开发完成"}, ensure_ascii=False) + "\n",
+                + json.dumps({"role": "assistant", "content": "V1.0 development complete"}, ensure_ascii=False) + "\n",
                 encoding="utf-8",
             )
 
@@ -356,6 +421,11 @@ class ConversationHelperTests(unittest.TestCase):
 
     def test_retryable_timeout_error(self):
         self.assertTrue(is_retryable_llm_error(TimeoutError("Request timed out.")))
+        self.assertTrue(
+            is_retryable_llm_error(
+                RuntimeError("peer closed connection without sending complete message body (incomplete chunked read)")
+            )
+        )
         self.assertFalse(is_retryable_llm_error(ValueError("bad args")))
 
     def test_rate_limit_backoff(self):

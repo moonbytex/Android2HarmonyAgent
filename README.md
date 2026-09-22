@@ -97,7 +97,7 @@ examples/Landing/
 协作只通过两条通道：
 
 1. **磁盘文档**：FuncSpec、DevSpec、ImplSpec、ProgSpec、TestSpec、TestReport、PageMap。
-2. **`send_message`**：`kind=task` 把对方拉起来跑一轮，工具结果是对方最后一轮回复；`kind=signal` 不进入测试智能体，只给生成侧回执「版本结束信号已收到。」，调度器据此结束本版本。
+2. **`send_message`**：`kind=task` 把对方拉起来跑一轮，工具结果是对方最后一轮回复；`kind=signal` 不进入测试智能体，只给生成侧回执 `Version-end signal received.`，调度器据此结束本版本。
 
 ```text
 用户 convert / generate
@@ -122,10 +122,10 @@ examples/Landing/
         │                                      │ send_message(kind=task)
         │                                      ▼
         │                                 执行者（每用例一个新对话）
-        │                                      最后一轮回复：PASS/FAIL
+        │                                      最后一轮回复：PASS/FAIL/FLAKE
         │                                      │
-        │     ◄──── 测试结论（仅「全部通过」算通过）
-        │     未通过：修复 → 再 lint/build → 再请求测试（最多 3 次）
+        │     ◄──── 测试结论（仅 all passed 算通过）
+        │     未通过：按 FAIL 的 TC 修复（每个错误最多 3 次）→ 再 lint/build → 选择性复测
         │
         └─ send_message(kind=signal) 版本完成或达修复上限
               进入下一版本（新的生成对话 + 新的测试对话）
@@ -160,8 +160,8 @@ examples/Landing/
 对每个版本：
 
 1. 新建生成智能体对话，并**重置**测试智能体对话（换版本才重置；同版本内多次测试请求共用测试对话）。
-2. 用户消息：「请开发 {version} 版本」，并要求结束时 `kind=signal`。
-3. 等待生成智能体跑完。结束状态来自 signal：`completed`（`{version} 版本开发完成`）或 `skipped`（`{version} 达修复上限`）。
+2. 用户消息：「Please implement {version}」，并要求结束时 `kind=signal`。
+3. 等待生成智能体跑完。结束状态来自 signal：`completed`（`{version} development complete`）或 `skipped`（`{version} repair limit reached, skip`）。
 4. 快照 Spec 到 `_runs/.../artifacts/after_{version}/`，进入下一版本。
 5. 全部版本结束后标记 run finished。
 
@@ -174,14 +174,14 @@ examples/Landing/
 **阶段 1：探索并阅读源码**
 
 - `glob("**/*", path="{项目}_Android")`，写出 `list.md`。
-- 资源类只列目录；语义逻辑类逐文件列出，并以「（未阅读）」结尾。
-- 按优先级批量 `read`。成功阅读后，工具会自动去掉 `list.md` 中对应的「（未阅读）」。
-- 本阶段结束前必须 `grep`「（未阅读）」；默认列出匹配行，有匹配则继续读，直到无匹配。
+- 资源类只列目录；语义逻辑类逐文件列出，并以 `(unread)` 结尾。
+- 按优先级批量 `read`。成功阅读后，工具会自动去掉 `list.md` 中对应的 `(unread)`。
+- 本阶段结束前必须 `grep` `(unread)`；默认列出匹配行，有匹配则继续读，直到无匹配。
 
 **阶段 2：overview 与截图介绍**
 
 - 先写 `FuncSpec/overview.md`。
-- 若 `Android_images/` 无图：overview 写明「无安卓截图」，进入阶段 3。
+- 若 `Android_images/` 无图：overview 写明 “no Android screenshots”，进入阶段 3。
 - 若有图：用 `bash` **按用户消息给出的命令**运行一次 `scripts/generate_image_intros.py`。该脚本为每张图拉起一个 `image_intro`，并行写出 `FuncSpec/page_images/<截图>_intro.md`。理解智能体禁止自行逐张打开截图。
 
 **阶段 3：FuncSpec 与 DevSpec**
@@ -196,7 +196,7 @@ examples/Landing/
 
 `convert` / `generate` 进入版本循环前检查：
 
-- 存在 `list.md`，且无「（未阅读）」
+- 存在 `list.md`，且无 `(unread)`
 - 存在 `FuncSpec/overview.md`
 - 存在至少一份 `FuncSpec/pages/*.md`
 - 存在 `DevSpec.md`，且含 `## V1.0`
@@ -213,11 +213,11 @@ examples/Landing/
 
 **阶段 3**：`deveco check_lint` → `deveco build`，失败则修复至通过。
 
-**阶段 4**：`send_message(agent_name="code_test", kind="task")`，prompt 固定为「请测试 {version} 版本」及项目路径、参考文档列表。
+**阶段 4**：`send_message(agent_name="code_test", kind="task")`。首次 `Run: full`；修复后再测用 `Run: retest`，并写明 `Changed files` / `Changed features/pages` / `Intended fixes`。复测集合由测试智能体决定，生成侧只提供变更事实。
 
-**阶段 5**：依据测试智能体最后一轮回复与 `TestReport/{version}.md`。仅「全部通过」视为通过；「X/Y 通过」及其他结论均视为未通过，修复后回到阶段 3。同一版本最多请求测试 3 次。
+**阶段 5**：依据测试智能体最后一轮回复与 `TestReport/{version}.md` 的 Status 表。仅 `all passed` 视为通过（TestSpec 全部用例为 PASS，含上一轮 `carried` 的 PASS）。每个 FAIL 的用例编号（TC-n）算一个错误；同一 TC 再次失败仍是同一错误。对该 FAIL 若修复次数小于 3：修复后回到阶段 3，再请求**选择性复测**。已修满 3 次的 FAIL 不再改代码，报告里保留。ProgSpec 追加 `- [repair] TC-n attempt k/3: …`。剩余 FAIL 都是已达上限的 TC 时进入阶段 6 的 skip。
 
-**阶段 6**：`kind=signal`。全部通过发 `{version} 版本开发完成`；达修复上限发 `{version} 达修复上限，跳过`。测试智能体不会因 signal 再跑用例。回执仅为确认，不表示测试会话已清理。最终回复须原样包含上述句子。
+**阶段 6**：`kind=signal`。全部通过发 `{version} development complete`；达修复上限发 `{version} repair limit reached, skip`。测试智能体不会因 signal 再跑用例。回执仅为确认，不表示测试会话已清理。最终回复须原样包含上述句子。
 
 ### 5. 测试规划 `code_test`
 
@@ -227,17 +227,17 @@ examples/Landing/
 
 **阶段 2**：每次收到测试任务都重新 `device_list` + `deveco run skip_build=true`（卸载、安装已有产物并启动），不得因应用已装而跳过。生成侧已编译，测试侧不再编译。
 
-**阶段 3**：按 TestSpec 从 TC-1 起**依次**调度执行者，一次一条。每次任务都从头跑完全部用例，不得沿用上次结论、不得从中断处续跑。PASS 则下一例；FAIL 则停止剩余用例。即时追加 `TestReport/{version}.md`，并把坐标写入跨版本 `PageMap.md`。
+**阶段 3**：每次任务先按 `Run` 决定派哪些用例，再按 TestSpec 顺序一次一条调度执行者。`Run: full`（或尚无本版本结果）从 TC-1 跑完全部用例。`Run: retest` 只派上一轮 FAIL、SKIPPED，以及与 `Changed files` / `Changed features/pages` 有交集的上一轮 PASS；无关 PASS 标 `carried`，不派执行者。不要清空 `TestReport/{version}.md`，保持顶部 Status 表并按轮追加。PASS 则派集合中的下一例。FAIL 写入报告后继续其余已派用例：应用退出或无法恢复则 `run skip_build=true`，按各用例自己的初始状态继续；若后续用例依赖失败用例终态且该终态未到达，标 `SKIPPED (blocked by TC-n)`，独立用例继续。收到 FLAKE（黑屏）则重装并再派同一条 TC（该 TC 偶发重试最多 2 次），超过后记 FAIL `black screen (emulator)`。全部 TestSpec 用例结束（PASS / FAIL / SKIPPED，含 carried）后进入阶段 4。坐标写入跨版本 `PageMap.md`。
 
-**阶段 4**：在**最后一轮回复**中输出：
+**阶段 4**：全部用例结束（PASS / FAIL / SKIPPED）后，在**最后一轮回复**中输出：
 
 ```text
-{version} 版本测试完成。
-测试结果：<全部通过 / X/Y 通过>
-详细测试报告已保存至：TestReport/{version}.md
+{version} testing complete.
+Result: <all passed / X/Y passed>
+Report saved to: TestReport/{version}.md
 ```
 
-该回复作为生成侧 `send_message` 的工具结果。
+Y 为 TestSpec 用例总数，X 为 Status 中 PASS 数（含 carried）；SKIPPED 写在报告里。该回复作为生成侧 `send_message` 的工具结果。
 
 ### 6. 测试执行 `code_test_executor`
 
@@ -247,7 +247,7 @@ examples/Landing/
 
 **阶段 2**：导航到用例初始页（Home/Back 或 PageMap 坐标；不可见则先滚动再 `layout`），截图确认；否则直接输出结果。
 
-**阶段 3**：按步骤操作。优先 PageMap；没有则 `layout` 再 click/text/swipe。`layout` 矩形为 `[x1,y1,x2,y2]`：左上角 `(x1,y1)`，右下角 `(x2,y2)`，仅含可见节点。每次 `deveco_ui` 必须设置 `screenshot_name`。除 `layout` 外，工具结果已包含截图（多模态图片），无需再 `read`。FAIL 仅限：操作后无反应、应用退出、页面变化不符合该步期望。安卓截图作样式参考，容许少量差异。禁止反复尝试。最后一轮回复输出该用例 PASS/FAIL、截图路径、新发现坐标。
+**阶段 3**：按步骤操作。优先 PageMap；没有则 `layout` 再 click/text/swipe。`layout` 矩形为 `[x1,y1,x2,y2]`：左上角 `(x1,y1)`，右下角 `(x2,y2)`，仅含可见节点。`layout` 永不截图。只在确认初始页或必须判定的步骤设置 `screenshot_name`；中间点击放入一次 `steps`（或不带 `screenshot_name` 的 click）。有 `screenshot_name` 或 `action=screenshot` 时工具结果才带图片，无需再 `read`。滑动后画面几乎不动，或点击无跳转/点错控件：先 `layout` 再重试该动作，每步最多 2 次重试（合计 3 次）；`layout` 里没有该控件则直接 FAIL。功能性 FAIL（点成功但页面仍错、应用退出）不重试。全黑/空白/无应用界面视为模拟器偶发，记 `FLAKE` / `black screen`。安卓截图作样式参考，容许少量差异。最后一轮回复输出该用例 PASS/FAIL/FLAKE、是否 layout 重试、判定用截图路径、新发现坐标。
 
 ## 工具说明
 
@@ -260,7 +260,7 @@ examples/Landing/
 | `glob` / `grep` | 查找与正则搜索，跳过构建依赖目录与 `_runs/` |
 | `bash` | Git Bash，多命令用 `&&`。cwd 为工作目录。理解阶段用来跑截图介绍程序；生成阶段用来 `cp -r` |
 | `deveco` | `check_lint` / `build`（生成用）；`run` 固定卸载再安装启动，`skip_build=true` 时不编译（测试用）；`device_list` / `emulator_list` / `emulator_start` |
-| `deveco_ui` | 仅执行者。`layout` 只返回文本；其余动作操作后自动截图并在工具结果中返回图片。必须传 `screenshot_name`，PNG 写入 `{work_dir}/images/`，不覆盖同名文件。点击等使用坐标 |
+| `deveco_ui` | 仅执行者。`layout` 只返回文本且不截图。click/swipe/text/key_event 默认只返回文本；设置 `screenshot_name` 或 `action=screenshot` 时才截图并把图片放进工具结果。可选 `steps`：JSON 数组按序执行手势，每步不截图，仅在顶层有 `screenshot_name` 时于最后一步后截一张。PNG 写入 `{work_dir}/images/`，不覆盖同名文件。点击等使用坐标 |
 | `send_message` | 跨智能体唯一通道。`kind=task` 启动对方；`kind=signal` 结束版本，不跑测试 |
 
 `create` 不在工具里，由运行时在版本循环前执行。
@@ -274,8 +274,9 @@ _runs/{YYYYMMDD_HHMMSS}/
   manifest.json          命令、模型、create 参数
   events.jsonl           只追加事件
   state.json             当前版本与调用栈
-  metrics.json           耗时与三个 token 指标：context_tokens（messages 总长）、output_tokens（模型输出合计）、reasoning_tokens（思考合计）
+  metrics.json           耗时与 token：context_tokens 取该对象最后一轮 usage.total_tokens；output_tokens / reasoning_tokens / wall_ms / llm_rounds / tool_calls 为合计。agents 为智能体总计；versions 按版本（执行者再按用例）；image_intros 按截图
   agents/.../messages.jsonl
+  agents/.../spans.jsonl 每轮 LLM 与工具调用（生成/测试按版本；执行者按版本+用例；截图介绍按图片）
   artifacts/             理解结束、每版本结束时的 Spec 快照
   harmony_prev/          被替换掉的旧鸿蒙工程
 ```

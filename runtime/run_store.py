@@ -1,7 +1,10 @@
 """Disk-backed experiment run: manifest, events, state, metrics, conversation logs."""
 
 import json
+import os
 import shutil
+import time
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
@@ -60,7 +63,7 @@ class RunStore:
             "version_status": {},
             "stack": [],
         })
-        store.write_json(store.metrics_path, {"agents": {}, "versions": {}})
+        store.write_json(store.metrics_path, {"agents": {}, "versions": {}, "image_intros": {}})
         store.emit("run_started", command=command)
         return store
 
@@ -108,7 +111,11 @@ class RunStore:
         return state
 
     def load_metrics(self) -> dict:
-        return self.read_json(self.metrics_path, {"agents": {}, "versions": {}})
+        data = self.read_json(self.metrics_path, {"agents": {}, "versions": {}, "image_intros": {}})
+        data.setdefault("agents", {})
+        data.setdefault("versions", {})
+        data.setdefault("image_intros", {})
+        return data
 
     def save_metrics(self, metrics: dict):
         self.write_json(self.metrics_path, metrics)
@@ -151,6 +158,8 @@ class RunStore:
         status = state.get("status")
         phase = state.get("phase")
         completed = state.get("completed_versions") or []
+        if phase == "generation" or completed:
+            return False
         if status == "analyzed":
             return True
         if status in ("running", "paused") and phase in ("comprehension", "init") and not completed:
@@ -207,24 +216,26 @@ class RunStore:
         round_index: int,
         output_tokens: int = 0,
         reasoning_tokens: int = 0,
+        case: str = "",
     ):
         usage = usage or {}
+        total_tokens = _usage_total_tokens(usage)
         self.emit(
             "llm_round",
             agent=agent_name,
             version=version or None,
+            case=case or None,
             round=round_index,
             duration_ms=duration_ms,
             output_tokens=int(output_tokens or 0),
             reasoning_tokens=int(reasoning_tokens or 0),
+            total_tokens=total_tokens or None,
         )
-        metrics = self.load_metrics()
-        bucket = metrics.setdefault("agents", {}).setdefault(agent_name, _empty_agent_metrics())
-        bucket["llm_rounds"] = bucket.get("llm_rounds", 0) + 1
-        bucket["wall_ms"] = bucket.get("wall_ms", 0) + int(duration_ms or 0)
-        bucket["output_tokens"] = bucket.get("output_tokens", 0) + int(output_tokens or 0)
-        bucket["reasoning_tokens"] = bucket.get("reasoning_tokens", 0) + int(reasoning_tokens or 0)
-        self.save_metrics(metrics)
+        with self._metrics_lock():
+            metrics = self.load_metrics()
+            for bucket in _target_buckets(metrics, agent_name, version, case):
+                _add_round(bucket, duration_ms, output_tokens, reasoning_tokens, total_tokens)
+            self.save_metrics(metrics)
         span = {
             "ts": utc_now(),
             "type": "llm_round",
@@ -234,36 +245,53 @@ class RunStore:
             "reasoning_tokens": int(reasoning_tokens or 0),
             "usage": usage,
         }
-        _append_jsonl(self.spans_path(agent_name, version), span)
+        _append_jsonl(self.spans_path(agent_name, version, case), span)
 
-    def record_context(self, agent_name: str, context_tokens: int):
-        """Overwrite context length with the current messages token count."""
-        metrics = self.load_metrics()
-        bucket = metrics.setdefault("agents", {}).setdefault(agent_name, _empty_agent_metrics())
-        n = int(context_tokens or 0)
-        bucket["context_tokens"] = n
-        self.save_metrics(metrics)
-
-    def record_tool(self, agent_name: str, version: str, tool_name: str, duration_ms: int, ok: bool = True):
+    def record_tool(
+        self,
+        agent_name: str,
+        version: str,
+        tool_name: str,
+        duration_ms: int,
+        ok: bool = True,
+        case: str = "",
+    ):
         self.emit(
             "tool_finished",
             agent=agent_name,
             version=version or None,
+            case=case or None,
             tool=tool_name,
             duration_ms=duration_ms,
             ok=ok,
         )
-        metrics = self.load_metrics()
-        bucket = metrics.setdefault("agents", {}).setdefault(agent_name, _empty_agent_metrics())
-        bucket["tool_calls"] = bucket.get("tool_calls", 0) + 1
-        self.save_metrics(metrics)
-        _append_jsonl(self.spans_path(agent_name, version), {
+        with self._metrics_lock():
+            metrics = self.load_metrics()
+            for bucket in _target_buckets(metrics, agent_name, version, case):
+                bucket["tool_calls"] = bucket.get("tool_calls", 0) + 1
+            self.save_metrics(metrics)
+        _append_jsonl(self.spans_path(agent_name, version, case), {
             "ts": utc_now(),
             "type": "tool",
             "tool": tool_name,
             "duration_ms": duration_ms,
             "ok": ok,
         })
+
+    @contextmanager
+    def _metrics_lock(self):
+        lock_path = self.root / "metrics.lock"
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        with open(lock_path, "ab+") as fh:
+            if fh.seek(0, os.SEEK_END) == 0:
+                fh.write(b"0")
+                fh.flush()
+            fh.seek(0)
+            _lock_fd(fh)
+            try:
+                yield
+            finally:
+                _unlock_fd(fh)
 
     def snapshot_artifacts(self, label: str):
         dest = self.root / "artifacts" / label
@@ -295,6 +323,63 @@ def _empty_agent_metrics() -> dict:
         "reasoning_tokens": 0,
         "tool_calls": 0,
     }
+
+
+def _usage_total_tokens(usage: dict) -> int:
+    usage = usage or {}
+    total = int(usage.get("total_tokens") or 0)
+    if total > 0:
+        return total
+    return int(usage.get("prompt_tokens") or 0) + int(usage.get("completion_tokens") or 0)
+
+
+def _add_round(bucket: dict, duration_ms: int, output_tokens: int, reasoning_tokens: int, total_tokens: int):
+    bucket["llm_rounds"] = bucket.get("llm_rounds", 0) + 1
+    bucket["wall_ms"] = bucket.get("wall_ms", 0) + int(duration_ms or 0)
+    bucket["output_tokens"] = bucket.get("output_tokens", 0) + int(output_tokens or 0)
+    bucket["reasoning_tokens"] = bucket.get("reasoning_tokens", 0) + int(reasoning_tokens or 0)
+    if total_tokens > 0:
+        bucket["context_tokens"] = int(total_tokens)
+
+
+def _target_buckets(metrics: dict, agent_name: str, version: str = "", case: str = "") -> list:
+    buckets = [metrics.setdefault("agents", {}).setdefault(agent_name, _empty_agent_metrics())]
+    if agent_name == "image_intro" and case:
+        buckets.append(metrics.setdefault("image_intros", {}).setdefault(case, _empty_agent_metrics()))
+        return buckets
+    if version and case:
+        group = metrics.setdefault("versions", {}).setdefault(version, {}).setdefault(agent_name, {})
+        buckets.append(group.setdefault(case, _empty_agent_metrics()))
+        return buckets
+    if version:
+        ver = metrics.setdefault("versions", {}).setdefault(version, {})
+        buckets.append(ver.setdefault(agent_name, _empty_agent_metrics()))
+    return buckets
+
+
+def _lock_fd(fh):
+    if os.name == "nt":
+        import msvcrt
+        while True:
+            try:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_NBLCK, 1)
+                return
+            except OSError:
+                time.sleep(0.02)
+    else:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+
+
+def _unlock_fd(fh):
+    if os.name == "nt":
+        import msvcrt
+        fh.seek(0)
+        msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+    else:
+        import fcntl
+        fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
 
 
 def _append_jsonl(path: Path, record: dict):

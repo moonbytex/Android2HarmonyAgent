@@ -9,7 +9,7 @@ from runtime.mailbox import AgentMessage, new_message_id, parse_version_signal
 
 _TC_RE = re.compile(r"TC-\d+", re.I)
 
-SIGNAL_ACK = "版本结束信号已收到。"
+SIGNAL_ACK = "Version-end signal received."
 
 
 def format_tool_args(args: dict) -> str:

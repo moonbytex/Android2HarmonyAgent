@@ -1,4 +1,4 @@
-﻿"""JSONL 对话持久化/恢复（规划 §10.2）。"""
+"""JSONL 对话持久化/恢复（规划 §10.2）。"""
 
 import json
 from pathlib import Path
@@ -95,7 +95,9 @@ def jsonl_has_completion_signal(jsonl_path, version: str) -> bool:
     """判断归档对话的最后一条 assistant 消息是否含版本完成/达修复上限信号。"""
     text = last_assistant_text(jsonl_path)
     return (
-        f"{version} 版本开发完成" in text
+        f"{version} development complete" in text
+        or f"{version} repair limit reached" in text
+        or f"{version} 版本开发完成" in text
         or f"{version} 版本开发完毕" in text
         or f"{version} 达修复上限" in text
     )

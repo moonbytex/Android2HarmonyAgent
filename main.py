@@ -46,8 +46,7 @@ def _print_spec_gate(work_dir: str, hard: bool) -> bool:
         print(f"  - {e}")
     if hard:
         print("Aborting version loop until comprehension artifacts are complete.")
-        return False
-    return True
+    return False
 
 
 def _attach_store(orchestrator: Orchestrator, store: RunStore) -> RunStore:
@@ -146,10 +145,12 @@ def run_interactive(orchestrator: Orchestrator, reuse: bool = False):
                 start_run(orchestrator, "analyze")
                 print("\n[Code Comprehension Agent]")
                 result = orchestrator.run_comprehension(**stream)
-                if orchestrator.run_store is not None:
-                    orchestrator.run_store.mark_analyzed()
-                    print(f"\n[run] {orchestrator.run_store.run_id} 已标记 analyzed，随后 generate 会沿用此目录")
-                _print_spec_gate(orchestrator.work_dir, hard=False)
+                if _print_spec_gate(orchestrator.work_dir, hard=False):
+                    if orchestrator.run_store is not None:
+                        orchestrator.run_store.mark_analyzed()
+                        print(f"\n[run] {orchestrator.run_store.run_id} 已标记 analyzed，随后 generate 会沿用此目录")
+                else:
+                    print("\n[run] Spec 未完成，未标记 analyzed。请再执行 analyze。")
                 print(f"\n\n[Done] {result}")
 
             elif command == "generate":

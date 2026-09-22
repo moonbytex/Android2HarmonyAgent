@@ -110,3 +110,52 @@ TestReport中可能第二次测试新开一个文件例如V1.0_rerun.md，需要
 版本V1.0开发完了，直接停了，提示词明确写了继续开发
 
 有时候API请求卡住了
+
+记录每个模型的可选reasoning_effort
+Qwen3.8-Max 与 Qwen3.8-Max-Preview： 可选值：low、medium、xhigh。默认 xhigh。不支持与 thinking_budget 同时设置，同时设置会报错。两者支持互转：未设置 thinking_budget 时，reasoning_effort 自动映射 thinking_budget（low→4096，medium→16384，xhigh→262144）；未设置 reasoning_effort 时，thinking_budget 自动映射回 reasoning_effort（0-4096→low，4097-16384→medium，16385-262144→xhigh）；两者均未设置时，使用默认 thinking_budget（131072），默认 reasoning_effort（xhigh）。
+DeepSeek-V4 与 GLM 系列： 可选值：high（高力度推理）、max（最大力度推理）。low 和 medium 映射为 high，xhigh 映射为 max。适用于 glm-5.2、glm-5.1、glm-5、deepseek-v4-pro-0813、deepseek-v4-pro、deepseek-v4-flash（阿里云直供）（deepseek-v4-flash-0731 除外）。
+deepseek-v4-flash-0731： 默认值：xhigh。可选值：xhigh（默认，高力度推理）、medium（中力度推理）、low（低力度推理）。OpenAI 标准值映射：max映射为 xhigh，high映射为 xhigh，minimal映射为 low，none映射为 enable_thinking=False。
+
+在编译之前，需要ohpm install --all下载依赖
+为截图生成文字介绍本质上是可以独立的，但需要结合APP的overview来介绍，所以应该是理解智能体先生成overview.md
+然后使用固定程序来并行调用截图介绍子智能体来生成截图介绍，这样就可以省去调用子智能体的上下文占用
+这个固定程序可以提前写好，然后让理解智能体直接调用python运行
+
+调用模型的接口需要换为Responses API形式，并且reasoning effort要能调整
+
+8.26
+资源迁移不能动原有安卓项目
+
+8.27
+系统提示词中的占位符要正确处理，例如code_test的中的{版本名}
+code_test制定测试用例时，应当在UI期望中指定参考安卓APP截图（如果有对应页面的截图的话）
+不要使用→
+code_test_executor的ui_action命令不完整（我说了很多次就是不改）
+
+9.12
+使用cursor重构整个项目，在refactor/agent-runtime分支
+
+Kunzisoft/KeePassDX 离线密码管理器 star: 7.1k update time：2month file: 289 line: 51782
+FossifyOrg/Voice-Recorder 语音录音 star：946 	update time：1day file: 34 line: 4063
+Tosencen/XMSLEEP 白噪音助眠  Star: 1.3k update time: 3day file: 126 line: 35301
+clementwzk/OpenCalc 科学计算器 Star: 1.5k update time: 1month file: 16 line: 3592 
+peterdevacc/Landing 上岸单词 Star: 62 update time: 3year file: 156 line: 10785 
+qnmlgbd250/weather-none 天气 update time: 1week file:101 line: 18839
+KIPPUDESU/KIPPU_Trace 记录重要时刻 star: 100	update time：2week file:29 line: 5336
+ohuc/CaffeineHealth 咖啡因健康管理 star: 117 update time：3d file: 91 line: 23115
+
+9.17
+一次测试应该暴露更多问题，所以一次尽量多测试一点，如果某个测试用例不影响后面的测试，就可以继续测试
+然后每个bug最多修复3次
+中间测试过程中可能黑屏，需要在提示词中写明是偶发情况，不是报错，需要重新测试
+中间可能需要多次步骤才能到下一步，测试执行智能体执行流程可能很长，例如单词学习有十个单词，每个单词都要拼写，每个字母都要点击一次，这就很慢
+因为每次操作都要截图，如果确定了多个按钮的位置，可以连续操作后再截图，所以不用每次调用devecocli都截图
+
+9.18
+每次还是测试太多了，导致太慢了，测试流程还是要改，第一轮测试全部测试用例，如果有bug，代码修复后只测试之前的错误测试用例和受到代码修改影响的测试用例，其它没有必要测试，这样可以聚焦于错误的测试用例
+所以代码生成智能体修改后需要告诉测试智能体修改了什么功能，让测试智能体确定哪些测试用例需要重新测试
+核心思想：快修快测
+
+有的页面虽然功能正确，但是UI展示和安卓相差较远，可以让测试执行智能体给出微调建议，无需后续测试
+
+有时候滑动会失败，需要重新滑动，点击失败也有可能是定位错位

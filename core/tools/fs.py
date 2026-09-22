@@ -24,6 +24,7 @@ EXCLUDE_DIRS = {
 
 # Never searchable, even if the glob pattern names the directory.
 PROTECTED_DIRS = {"_runs"}
+_UNREAD_MARKERS = ("（未阅读）", "(unread)")
 
 
 def resolve_path(path: str, work_dir: str) -> Path:
@@ -79,11 +80,12 @@ def _update_list_md(read_files: list[str], work_dir: str):
                 if not stripped.startswith("- "):
                     continue
                 item = stripped[2:].strip()
-                if not item.endswith("（未阅读）"):
+                unread_marker = next((m for m in _UNREAD_MARKERS if item.endswith(m)), "")
+                if not unread_marker:
                     continue
-                list_path = item.replace("（未阅读）", "").strip().replace("\\", "/")
+                list_path = item[: -len(unread_marker)].strip().replace("\\", "/")
                 if fp_norm == list_path or fp_norm.endswith("/" + list_path):
-                    lines[i] = line.replace("（未阅读）", "")
+                    lines[i] = line.replace(unread_marker, "")
                     updated = True
                     break
         if updated:
@@ -472,7 +474,7 @@ TOOLS = [
             "name": "grep",
             "description": (
                 "Purpose: Regex search in files. When to use: find symbols, strings, or markers "
-                "such as '（未阅读）'. Caveats: skips build/dependency dirs and `_runs/`. "
+                "such as '(unread)'. Caveats: skips build/dependency dirs and `_runs/`. "
                 "output_mode: content | files_with_matches | count."
             ),
             "parameters": {

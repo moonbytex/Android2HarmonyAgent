@@ -2,7 +2,6 @@
 
 import argparse
 import csv
-import json
 import sys
 from pathlib import Path
 from typing import Optional
@@ -17,6 +16,59 @@ def _latest_run(work_dir: Path) -> Optional[Path]:
         return None
     runs = sorted((p for p in root.iterdir() if p.is_dir()), reverse=True)
     return runs[0] if runs else None
+
+
+def _is_leaf_metrics(obj) -> bool:
+    return isinstance(obj, dict) and "llm_rounds" in obj
+
+
+def _metric_fields(bucket: dict) -> dict:
+    return {
+        "llm_rounds": bucket.get("llm_rounds", 0),
+        "tool_calls": bucket.get("tool_calls", 0),
+        "context_tokens": bucket.get("context_tokens", 0),
+        "output_tokens": bucket.get("output_tokens", 0),
+        "reasoning_tokens": bucket.get("reasoning_tokens", 0),
+        "wall_ms": bucket.get("wall_ms", 0),
+    }
+
+
+def iter_metric_rows(metrics: dict):
+    """Flatten metrics.json into rows: agent totals, per-version, per-case, per-image."""
+    for name, bucket in sorted((metrics.get("agents") or {}).items()):
+        if _is_leaf_metrics(bucket):
+            yield {"scope": "agent", "agent": name, "version": "", "case": "", **_metric_fields(bucket)}
+    for ver, agents in sorted((metrics.get("versions") or {}).items()):
+        if not isinstance(agents, dict):
+            continue
+        for name, payload in sorted(agents.items()):
+            if _is_leaf_metrics(payload):
+                yield {
+                    "scope": "version",
+                    "agent": name,
+                    "version": ver,
+                    "case": "",
+                    **_metric_fields(payload),
+                }
+            elif isinstance(payload, dict):
+                for case, bucket in sorted(payload.items()):
+                    if _is_leaf_metrics(bucket):
+                        yield {
+                            "scope": "case",
+                            "agent": name,
+                            "version": ver,
+                            "case": case,
+                            **_metric_fields(bucket),
+                        }
+    for stem, bucket in sorted((metrics.get("image_intros") or {}).items()):
+        if _is_leaf_metrics(bucket):
+            yield {
+                "scope": "image",
+                "agent": "image_intro",
+                "version": "",
+                "case": stem,
+                **_metric_fields(bucket),
+            }
 
 
 def analyze(run_dir: Path) -> dict:
@@ -36,8 +88,19 @@ def analyze(run_dir: Path) -> dict:
         "manifest": store.read_json(store.manifest_path, {}),
         "state": store.load_state(),
         "agents": metrics.get("agents") or {},
+        "version_metrics": metrics.get("versions") or {},
+        "image_intros": metrics.get("image_intros") or {},
+        "metrics": metrics,
         "versions": versions,
     }
+
+
+def _print_metric_row(label: str, bucket: dict):
+    print(
+        f"{label:<28} {bucket.get('llm_rounds', 0):6d} {bucket.get('tool_calls', 0):7d} "
+        f"{bucket.get('context_tokens', 0):10d} {bucket.get('output_tokens', 0):10d} "
+        f"{bucket.get('reasoning_tokens', 0):10d} {bucket.get('wall_ms', 0)/1000:9.1f}"
+    )
 
 
 def print_report(data: dict):
@@ -46,14 +109,38 @@ def print_report(data: dict):
     print(f"command: {manifest.get('command')}  model: {manifest.get('model')}")
     print(f"status: {(data.get('state') or {}).get('status')}")
     print()
-    print("agent                rounds   tools    context     output  reasoning     wall_s")
-    print("-" * 88)
+    print("agent                        rounds   tools    context     output  reasoning     wall_s")
+    print("-" * 96)
     for name, bucket in sorted((data.get("agents") or {}).items()):
-        print(
-            f"{name:<20} {bucket.get('llm_rounds', 0):6d} {bucket.get('tool_calls', 0):7d} "
-            f"{bucket.get('context_tokens', 0):10d} {bucket.get('output_tokens', 0):10d} "
-            f"{bucket.get('reasoning_tokens', 0):10d} {bucket.get('wall_ms', 0)/1000:9.1f}"
-        )
+        if _is_leaf_metrics(bucket):
+            _print_metric_row(name, bucket)
+
+    version_metrics = data.get("version_metrics") or {}
+    if version_metrics:
+        print()
+        print("by version")
+        print("-" * 96)
+        for ver, agents in sorted(version_metrics.items()):
+            if not isinstance(agents, dict):
+                continue
+            print(f"  {ver}")
+            for name, payload in sorted(agents.items()):
+                if _is_leaf_metrics(payload):
+                    _print_metric_row(f"    {name}", payload)
+                elif isinstance(payload, dict):
+                    for case, bucket in sorted(payload.items()):
+                        if _is_leaf_metrics(bucket):
+                            _print_metric_row(f"    {name}/{case}", bucket)
+
+    intros = data.get("image_intros") or {}
+    if intros:
+        print()
+        print("image_intro")
+        print("-" * 96)
+        for stem, bucket in sorted(intros.items()):
+            if _is_leaf_metrics(bucket):
+                _print_metric_row(stem, bucket)
+
     print()
     print("version    status")
     for ver, info in (data.get("versions") or {}).items():
@@ -64,18 +151,22 @@ def write_csv(data: dict, path: Path):
     with open(path, "w", newline="", encoding="utf-8") as f:
         w = csv.writer(f)
         w.writerow([
-            "agent", "llm_rounds", "tool_calls",
+            "scope", "agent", "version", "case",
+            "llm_rounds", "tool_calls",
             "context_tokens", "output_tokens", "reasoning_tokens", "wall_ms",
         ])
-        for name, bucket in sorted((data.get("agents") or {}).items()):
+        for row in iter_metric_rows(data.get("metrics") or {}):
             w.writerow([
-                name,
-                bucket.get("llm_rounds", 0),
-                bucket.get("tool_calls", 0),
-                bucket.get("context_tokens", 0),
-                bucket.get("output_tokens", 0),
-                bucket.get("reasoning_tokens", 0),
-                bucket.get("wall_ms", 0),
+                row["scope"],
+                row["agent"],
+                row["version"],
+                row["case"],
+                row["llm_rounds"],
+                row["tool_calls"],
+                row["context_tokens"],
+                row["output_tokens"],
+                row["reasoning_tokens"],
+                row["wall_ms"],
             ])
 
 

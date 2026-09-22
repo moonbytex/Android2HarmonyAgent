@@ -1,5 +1,6 @@
 """DevEco CLI UI tool: layout / screenshot / tap / swipe, plus Home/Back via hdc."""
 
+import json
 import os
 import re
 import shutil
@@ -19,6 +20,18 @@ _SAVED_RE = re.compile(r"Screenshot saved to\s+(.+)", re.I)
 UI_ACTIONS = (
     "screenshot",
     "layout",
+    "click",
+    "doubleclick",
+    "longclick",
+    "swipe",
+    "fling",
+    "drag",
+    "dircfling",
+    "text",
+    "key_event",
+)
+
+_GESTURE_ACTIONS = (
     "click",
     "doubleclick",
     "longclick",
@@ -123,6 +136,119 @@ def _require_xy(x, y, label: str) -> Optional[str]:
     return None
 
 
+def _caption(action: str, x, y) -> str:
+    caption = f"{action} ok"
+    if x is not None and y is not None:
+        try:
+            caption += f" at ({int(x)}, {int(y)})"
+        except (TypeError, ValueError):
+            pass
+    return caption
+
+
+def _attach_screenshot(caption: str, work_dir: str, screenshot_name: str, cwd: Path):
+    name = (screenshot_name or "").strip()
+    if not name:
+        return caption
+    img = _take_screenshot(work_dir, name, cwd)
+    if isinstance(img, dict) and img.get("type") == "image":
+        return [caption, img]
+    return img
+
+
+def _run_gesture(
+    action: str,
+    x=None,
+    y=None,
+    x2=None,
+    y2=None,
+    text: str = "",
+    direction: str = "",
+    key: str = "",
+    cwd: Path = None,
+):
+    """Run one gesture. Returns {"ok": True, "caption": str} or {"ok": False, "error": dict}."""
+    extra = _device_flag()
+    if action == "key_event":
+        key_name = (key or "").strip()
+        if key_name not in _KEY_EVENTS:
+            return {
+                "ok": False,
+                "error": {
+                    "type": "error",
+                    "content": "key_event only supports key=Home or key=Back.",
+                },
+            }
+        result = _hdc_key_event(key_name)
+        if result.get("exit_code") not in (0, None) and result.get("stderr"):
+            return {"ok": False, "error": {"type": "error", "content": format_bash_result(result)}}
+        return {"ok": True, "caption": f"key_event {key_name} ok"}
+
+    args = ["ui", action]
+    if action in ("click", "doubleclick", "longclick"):
+        err = _require_xy(x, y, action)
+        if err:
+            return {"ok": False, "error": {"type": "error", "content": err}}
+        args += [str(int(x)), str(int(y))]
+    elif action in ("swipe", "fling", "drag"):
+        if None in (x, y, x2, y2):
+            return {
+                "ok": False,
+                "error": {
+                    "type": "error",
+                    "content": f"{action} requires x y x2 y2 coordinates.",
+                },
+            }
+        args += [str(int(x)), str(int(y)), str(int(x2)), str(int(y2))]
+    elif action == "dircfling":
+        direction = (direction or "").strip().lower()
+        if direction not in ("up", "down", "left", "right"):
+            return {
+                "ok": False,
+                "error": {
+                    "type": "error",
+                    "content": "dircfling requires direction=up|down|left|right.",
+                },
+            }
+        args += [direction]
+    elif action == "text":
+        if not str(text or ""):
+            return {
+                "ok": False,
+                "error": {"type": "error", "content": "text action requires the text parameter."},
+            }
+        args += [str(text)]
+        if x is not None and y is not None:
+            args += [str(int(x)), str(int(y))]
+    else:
+        return {
+            "ok": False,
+            "error": {"type": "error", "content": f"Unhandled UI action: {action}"},
+        }
+
+    args += extra
+    result = run_devecocli(args, cwd=cwd, timeout=30, max_bytes=8192)
+    if result.get("exit_code") not in (0, None) and result.get("stderr"):
+        return {
+            "ok": False,
+            "error": {"type": "error", "content": "UI action failed.\n" + format_bash_result(result)},
+        }
+    return {"ok": True, "caption": _caption(action, x, y)}
+
+
+def _parse_steps(steps):
+    if steps is None or steps == "" or steps == []:
+        return [], None
+    if isinstance(steps, str):
+        try:
+            steps = json.loads(steps)
+        except json.JSONDecodeError as exc:
+            return None, f"Error: steps must be a JSON array ({exc})."
+    if not isinstance(steps, list):
+        return None, "Error: steps must be a JSON array of action objects."
+    return steps, None
+
+
 def tool_deveco_ui(
     action: str = "screenshot",
     x: int = None,
@@ -133,9 +259,48 @@ def tool_deveco_ui(
     direction: str = "",
     key: str = "",
     screenshot_name: str = "",
+    steps=None,
     work_dir: str = ".",
     project_name: str = "",
 ):
+    cwd = Path(work_dir).resolve()
+    parsed, err = _parse_steps(steps)
+    if err:
+        return {"type": "error", "content": err}
+
+    if parsed:
+        captions = []
+        for i, step in enumerate(parsed):
+            if not isinstance(step, dict):
+                return {
+                    "type": "error",
+                    "content": f"Error: steps[{i}] must be an object with an action.",
+                }
+            step_action = (step.get("action") or "").strip().lower()
+            if step_action not in _GESTURE_ACTIONS:
+                return {
+                    "type": "error",
+                    "content": (
+                        f"Error: steps[{i}] unsupported action. "
+                        "Use click/doubleclick/longclick/swipe/fling/drag/dircfling/text/key_event."
+                    ),
+                }
+            out = _run_gesture(
+                step_action,
+                x=step.get("x"),
+                y=step.get("y"),
+                x2=step.get("x2"),
+                y2=step.get("y2"),
+                text=step.get("text") or "",
+                direction=step.get("direction") or "",
+                key=step.get("key") or "",
+                cwd=cwd,
+            )
+            if not out.get("ok"):
+                return out["error"]
+            captions.append(out["caption"])
+        return _attach_screenshot("\n".join(captions), work_dir, screenshot_name, cwd)
+
     action = (action or "screenshot").strip().lower()
     if action not in UI_ACTIONS:
         return {
@@ -143,77 +308,28 @@ def tool_deveco_ui(
             "content": "Unsupported action. Use: " + ", ".join(UI_ACTIONS),
         }
 
-    cwd = Path(work_dir).resolve()
-    extra = _device_flag()
-
     if action == "layout":
-        result = run_devecocli(["ui", "layout"] + extra, cwd=cwd, timeout=30, max_bytes=65536)
+        result = run_devecocli(["ui", "layout"] + _device_flag(), cwd=cwd, timeout=30, max_bytes=65536)
         # Default text format, do not persist. Return CLI output only (no screenshot).
         return format_bash_result(result)
 
     if action == "screenshot":
         return _take_screenshot(work_dir, screenshot_name or "screenshot", cwd)
 
-    if action == "key_event":
-        key_name = (key or "").strip()
-        if key_name not in _KEY_EVENTS:
-            return {
-                "type": "error",
-                "content": "key_event only supports key=Home or key=Back.",
-            }
-        result = _hdc_key_event(key_name)
-        if result.get("exit_code") not in (0, None) and result.get("stderr"):
-            return {"type": "error", "content": format_bash_result(result)}
-        img = _take_screenshot(work_dir, screenshot_name or f"key_{key_name}", cwd)
-        if isinstance(img, dict) and img.get("type") == "image":
-            return [
-                f"key_event {key_name} ok",
-                img,
-            ]
-        return img
-
-    args = ["ui", action]
-    if action in ("click", "doubleclick", "longclick"):
-        err = _require_xy(x, y, action)
-        if err:
-            return {"type": "error", "content": err}
-        args += [str(int(x)), str(int(y))]
-    elif action in ("swipe", "fling", "drag"):
-        if None in (x, y, x2, y2):
-            return {
-                "type": "error",
-                "content": f"{action} requires x y x2 y2 coordinates.",
-            }
-        args += [str(int(x)), str(int(y)), str(int(x2)), str(int(y2))]
-    elif action == "dircfling":
-        direction = (direction or "").strip().lower()
-        if direction not in ("up", "down", "left", "right"):
-            return {
-                "type": "error",
-                "content": "dircfling requires direction=up|down|left|right.",
-            }
-        args += [direction]
-    elif action == "text":
-        if not str(text or ""):
-            return {"type": "error", "content": "text action requires the text parameter."}
-        args += [str(text)]
-        if x is not None and y is not None:
-            args += [str(int(x)), str(int(y))]
-    else:
-        return {"type": "error", "content": f"Unhandled UI action: {action}"}
-
-    args += extra
-    result = run_devecocli(args, cwd=cwd, timeout=30, max_bytes=8192)
-    if result.get("exit_code") not in (0, None) and result.get("stderr"):
-        return {"type": "error", "content": "UI action failed.\n" + format_bash_result(result)}
-
-    img = _take_screenshot(work_dir, screenshot_name or action, cwd)
-    if isinstance(img, dict) and img.get("type") == "image":
-        caption = f"{action} ok"
-        if x is not None and y is not None:
-            caption += f" at ({int(x)}, {int(y)})"
-        return [caption, img]
-    return img
+    out = _run_gesture(
+        action,
+        x=x,
+        y=y,
+        x2=x2,
+        y2=y2,
+        text=text,
+        direction=direction,
+        key=key,
+        cwd=cwd,
+    )
+    if not out.get("ok"):
+        return out["error"]
+    return _attach_screenshot(out["caption"], work_dir, screenshot_name, cwd)
 
 
 TOOLS = [
@@ -222,17 +338,18 @@ TOOLS = [
         "function": {
             "name": "deveco_ui",
             "description": (
-                "Purpose: Inspect and interact with the HarmonyOS emulator UI via DevEco CLI, "
-                "then capture a screenshot (except layout). "
-                "When to use: dump the visible layout as default text, tap/swipe/type, or "
-                "screenshot the current screen. "
-                "Caveats: screenshot_name is required on every call (PNG stem, no path or "
-                "extension); files are written to images/. The tool never overwrites PNGs. "
-                "layout rectangles are [x1,y1,x2,y2]: (x1,y1) top-left, (x2,y2) bottom-right. "
+                "Purpose: Inspect and interact with the HarmonyOS emulator UI via DevEco CLI. "
+                "When to use: dump the visible layout as text, tap/swipe/type, batch consecutive "
+                "gestures, or screenshot the current screen. "
+                "Caveats: screenshot (and image in the tool result) only when action=screenshot or "
+                "screenshot_name is set. layout never screenshots; ignore screenshot_name. "
+                "Consecutive gestures: pass steps as a JSON array and observe once after the last "
+                "step. layout rectangles are [x1,y1,x2,y2]: (x1,y1) top-left, (x2,y2) bottom-right. "
                 "layout is not saved to disk and only includes on-screen nodes; scroll first. "
                 "Clicks use coordinates from layout or PageMap. "
                 "key_event supports only Home/Back (via hdc). "
-                "Do not retry a failed action; mark the test FAIL."
+                "A fully black or empty screenshot is an emulator flake, not a functional FAIL; "
+                "retry screenshot then Home before marking FLAKE."
             ),
             "parameters": {
                 "type": "object",
@@ -242,7 +359,8 @@ TOOLS = [
                         "enum": list(UI_ACTIONS),
                         "description": (
                             "screenshot | layout | click | doubleclick | longclick | "
-                            "swipe | fling | drag | dircfling | text | key_event"
+                            "swipe | fling | drag | dircfling | text | key_event. "
+                            "Ignored when steps is set."
                         ),
                     },
                     "x": {"type": "integer", "description": "X coordinate (click/text/swipe start)."},
@@ -262,10 +380,36 @@ TOOLS = [
                     },
                     "screenshot_name": {
                         "type": "string",
-                        "description": "Required. PNG stem without path or extension, saved under images/.",
+                        "description": (
+                            "Optional PNG stem without path or extension, saved under images/. "
+                            "Set only when a screenshot is needed. Required for action=screenshot "
+                            "only as the file stem; omitted names are auto-generated."
+                        ),
+                    },
+                    "steps": {
+                        "type": "array",
+                        "description": (
+                            "JSON array of gesture objects "
+                            "[{action, x, y, x2, y2, text, direction, key}, ...]. "
+                            "Runs in order with no per-step screenshot. "
+                            "If screenshot_name is set, one screenshot after the last step."
+                        ),
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "action": {"type": "string"},
+                                "x": {"type": "integer"},
+                                "y": {"type": "integer"},
+                                "x2": {"type": "integer"},
+                                "y2": {"type": "integer"},
+                                "text": {"type": "string"},
+                                "direction": {"type": "string"},
+                                "key": {"type": "string"},
+                            },
+                        },
                     },
                 },
-                "required": ["screenshot_name"],
+                "required": [],
             },
         },
     }

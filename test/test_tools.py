@@ -1,6 +1,7 @@
 """Offline tests for filesystem, bash, and tool registry."""
 
 import base64
+import json
 import sys
 import tempfile
 import unittest
@@ -95,7 +96,7 @@ class FilesystemToolTests(unittest.TestCase):
 
     def test_grep_count_is_per_file_total(self):
         wd = str(self.work)
-        lines = ["keep"] * 49 + ["marker 未阅读 here", "other", "未阅读 again"]
+        lines = ["keep"] * 49 + ["marker unread here", "other", "unread again"]
         execute_tool(
             "write",
             {"file_path": "list.md", "content": "\n".join(lines) + "\n"},
@@ -103,14 +104,14 @@ class FilesystemToolTests(unittest.TestCase):
         )
         counted = execute_tool(
             "grep",
-            {"pattern": "未阅读", "path": "list.md", "output_mode": "count"},
+            {"pattern": "unread", "path": "list.md", "output_mode": "count"},
             work_dir=wd,
         )
         self.assertEqual(counted.strip(), "list.md:2")
         self.assertNotIn("list.md:50", counted)
         empty = execute_tool(
             "grep",
-            {"pattern": "（未阅读）", "path": "list.md", "output_mode": "count"},
+            {"pattern": r"\(unread\)", "path": "list.md", "output_mode": "count"},
             work_dir=wd,
         )
         self.assertIn("No matches", empty)
@@ -119,22 +120,22 @@ class FilesystemToolTests(unittest.TestCase):
         wd = str(self.work)
         execute_tool(
             "write",
-            {"file_path": "list.md", "content": "- a.kt（未阅读）\n"},
+            {"file_path": "list.md", "content": "- a.kt (unread)\n"},
             work_dir=wd,
         )
         named = execute_tool(
             "grep",
-            {"pattern": "（未阅读）", "path": "list.md", "output_mode": "files_with_matches"},
+            {"pattern": r"\(unread\)", "path": "list.md", "output_mode": "files_with_matches"},
             work_dir=wd,
         )
         self.assertIn("Files with matches", named)
         self.assertIn("list.md", named)
         defaulted = execute_tool(
             "grep",
-            {"pattern": "（未阅读）", "path": "list.md"},
+            {"pattern": r"\(unread\)", "path": "list.md"},
             work_dir=wd,
         )
-        self.assertIn("（未阅读）", defaulted)
+        self.assertIn("(unread)", defaulted)
         self.assertIn("a.kt", defaulted)
 
     def test_edit_requires_unique_string(self):
@@ -179,7 +180,7 @@ class FilesystemToolTests(unittest.TestCase):
 
     def test_list_md_unread_marker(self):
         (self.work / "list.md").write_text(
-            "## 语义逻辑类文件\n\n- app/Main.kt（未阅读）\n",
+            "## Semantic files\n\n- app/Main.kt (unread)\n",
             encoding="utf-8",
         )
         (self.work / "app").mkdir()
@@ -191,7 +192,7 @@ class FilesystemToolTests(unittest.TestCase):
             update_list_md=True,
         )
         text = (self.work / "list.md").read_text(encoding="utf-8")
-        self.assertNotIn("（未阅读）", text)
+        self.assertNotIn("(unread)", text)
 
     def test_read_image_returns_multimodal_dict(self):
         png = self.work / "icon.png"
@@ -331,6 +332,103 @@ class DevEcoUiValidationTests(unittest.TestCase):
         self.assertEqual(calls[0][:2], ["ui", "click"])
         self.assertEqual(calls[1][:3], ["ui", "screenshot", "--path"])
         self.assertNotIn("\\", calls[1][3])
+
+    def test_click_without_screenshot_name_skips_screenshot(self):
+        from unittest.mock import patch
+
+        calls = []
+
+        def fake_cli(args, cwd, timeout=30, max_bytes=8192):
+            calls.append(list(args))
+            return {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+                "duration_ms": 1,
+                "truncated": False,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+                result = tool_deveco_ui(action="click", x=10, y=20, work_dir=tmp)
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ["ui", "click"])
+        self.assertNotIn("screenshot", " ".join(str(a) for a in calls[0]))
+        self.assertEqual(result, "click ok at (10, 20)")
+
+    def test_layout_ignores_screenshot_name(self):
+        from unittest.mock import patch
+
+        calls = []
+
+        def fake_cli(args, cwd, timeout=30, max_bytes=8192):
+            calls.append(list(args))
+            return {
+                "exit_code": 0,
+                "stdout": "layout text",
+                "stderr": "",
+                "duration_ms": 1,
+                "truncated": False,
+            }
+
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+                result = tool_deveco_ui(
+                    action="layout",
+                    screenshot_name="should_ignore",
+                    work_dir=tmp,
+                )
+        self.assertEqual(len(calls), 1)
+        self.assertEqual(calls[0][:2], ["ui", "layout"])
+        self.assertIsInstance(result, str)
+        self.assertIn("layout text", result)
+
+    def test_steps_run_then_one_screenshot_if_named(self):
+        from unittest.mock import patch
+
+        calls = []
+
+        def fake_cli(args, cwd, timeout=30, max_bytes=8192):
+            calls.append(list(args))
+            return {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+                "duration_ms": 1,
+                "truncated": False,
+            }
+
+        steps = [
+            {"action": "click", "x": 10, "y": 20},
+            {"action": "click", "x": 30, "y": 40},
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+                tool_deveco_ui(steps=steps, screenshot_name="after", work_dir=tmp)
+            self.assertEqual(len(calls), 3)
+            self.assertEqual(calls[0][:4], ["ui", "click", "10", "20"])
+            self.assertEqual(calls[1][:4], ["ui", "click", "30", "40"])
+            self.assertEqual(calls[2][:3], ["ui", "screenshot", "--path"])
+
+            calls.clear()
+            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+                result = tool_deveco_ui(steps=json.dumps(steps), work_dir=tmp)
+            self.assertEqual(len(calls), 2)
+            self.assertEqual(calls[0][:2], ["ui", "click"])
+            self.assertEqual(calls[1][:2], ["ui", "click"])
+            self.assertIn("click ok at (10, 20)", result)
+            self.assertIn("click ok at (30, 40)", result)
+
+    def test_schema_screenshot_optional_and_steps(self):
+        defs = {t["function"]["name"]: t["function"] for t in get_tool_definitions()}
+        schema = defs["deveco_ui"]
+        required = schema["parameters"].get("required") or []
+        self.assertNotIn("screenshot_name", required)
+        self.assertIn("steps", schema["parameters"]["properties"])
+        desc = schema["description"]
+        self.assertNotIn("required on every call", desc.lower())
+        self.assertIn("flake", desc.lower())
+        self.assertIn("steps", desc.lower())
 
 
 if __name__ == "__main__":

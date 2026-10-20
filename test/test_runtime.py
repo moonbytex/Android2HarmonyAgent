@@ -23,7 +23,7 @@ from coordinator.conversation_io import jsonl_has_completion_signal, load_conver
 from coordinator.coordinator import get_project_name, get_versions_from_devspec
 from core.conversation import Conversation
 from core.prompt_loader import load_prompt
-from runtime.harmony import archive_existing_harmony, guess_bundle_name
+from runtime.harmony import archive_existing_harmony, guess_bundle_name, harmony_app_name, harmony_bundle_name
 from runtime.mailbox import AgentMessage, parse_version_signal
 from runtime.preflight import find_android_dir, preflight
 from runtime.run_store import RunStore
@@ -176,6 +176,12 @@ class HarmonyHelperTests(unittest.TestCase):
     def test_guess_bundle_default(self):
         with tempfile.TemporaryDirectory() as tmp:
             self.assertEqual(guess_bundle_name(tmp, "Landing"), "com.example.landing")
+            self.assertEqual(guess_bundle_name(tmp, "Voice-Recorder"), "com.example.voice_recorder")
+            self.assertEqual(harmony_bundle_name("weather-none"), "com.example.weather_none")
+
+    def test_app_name_replaces_hyphen(self):
+        self.assertEqual(harmony_app_name("Voice-Recorder"), "Voice_Recorder")
+        self.assertEqual(harmony_app_name("Landing"), "Landing")
 
     def test_archive_existing_harmony(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -282,7 +288,7 @@ class PromptAndProfileTests(unittest.TestCase):
         self.assertIn("### Stage 4", test_text)
         self.assertIn("last-turn reply", test_text)
         self.assertNotIn("向代码生成智能体返回", test_text)
-        self.assertIn("Do not use `deveco_ui`", test_text)
+        self.assertIn("Do not operate the UI yourself", test_text)
         self.assertIn("all passed", test_text)
         self.assertIn("X/Y passed", test_text)
         self.assertIn("SKIPPED", test_text)
@@ -336,6 +342,18 @@ class ConversationHelperTests(unittest.TestCase):
         self.assertIsInstance(content, list)
         self.assertEqual(content[1]["type"], "image_url")
         self.assertIn("base64,abc", content[1]["image_url"]["url"])
+
+    def test_empty_image_is_not_sent_as_url(self):
+        content = tool_result_to_api_content({
+            "type": "image",
+            "mime": "image/png",
+            "data": "",
+            "path": "empty.png",
+        })
+        self.assertIsInstance(content, list)
+        self.assertEqual(len(content), 1)
+        self.assertNotIn("image_url", content[0]["text"])
+        self.assertIn("unreadable", content[0]["text"])
 
     def test_load_jsonl_and_completion_signal(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -397,6 +415,23 @@ class ConversationHelperTests(unittest.TestCase):
             url = api[1]["content"][1]["image_url"]["url"]
             self.assertTrue(url.startswith("data:image/png;base64,"))
             self.assertNotIn("[omitted", url)
+
+    def test_empty_image_file_is_not_reloaded(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            shot = Path(tmp) / "shot.png"
+            shot.write_bytes(b"")
+            conv = Conversation(system_prompt="sys", work_dir=tmp)
+            conv.add_tool_result("call_1", [
+                {"type": "text", "text": f"Image: {shot}"},
+                {"type": "image_url", "image_url": {"url": "[omitted base64]"}},
+            ])
+            api = conv.to_api_messages()
+            urls = [
+                part.get("image_url", {}).get("url")
+                for part in api[1]["content"]
+                if isinstance(part, dict) and part.get("type") == "image_url"
+            ]
+            self.assertEqual(urls, [])
 
     def test_to_api_messages_strips_local_fields(self):
         conv = Conversation(system_prompt="sys")

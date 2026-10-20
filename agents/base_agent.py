@@ -10,11 +10,15 @@ from utils.tokens import count_text, count_tool_calls
 
 
 def _image_to_api_parts(result: dict) -> list:
+    path = result.get("path", "")
+    data = (result.get("data") or "").strip()
+    if not data:
+        return [{"type": "text", "text": f"Image unreadable: {path}"}]
     return [
-        {"type": "text", "text": f"Image: {result.get('path', '')}"},
+        {"type": "text", "text": f"Image: {path}"},
         {
             "type": "image_url",
-            "image_url": {"url": f"data:{result.get('mime', 'image/png')};base64,{result.get('data', '')}"},
+            "image_url": {"url": f"data:{result.get('mime', 'image/png')};base64,{data}"},
         },
     ]
 

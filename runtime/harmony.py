@@ -15,6 +15,17 @@ def archive_existing_harmony(work_dir: str, project_name: str, dest: Path) -> bo
     return True
 
 
+def harmony_app_name(project_name: str) -> str:
+    """DevEco --app-name allows letters, digits, and underscores only."""
+    return project_name.replace("-", "_")
+
+
+def harmony_bundle_name(project_name: str) -> str:
+    """Default bundle segment allows letters, digits, and underscores only."""
+    segment = project_name.lower().replace("-", "_")
+    return f"com.example.{segment}"
+
+
 def create_harmony_project(
     work_dir: str,
     project_name: str,
@@ -24,11 +35,12 @@ def create_harmony_project(
 ) -> dict:
     from core.tools.bash import run_git_bash
 
-    bundle = bundle_name or f"com.example.{project_name.lower()}"
+    bundle = bundle_name or harmony_bundle_name(project_name)
+    app_name = harmony_app_name(project_name)
     dest = (Path(work_dir).resolve() / f"{project_name}_Harmony")
     dest_posix = dest.as_posix()
     cmd = (
-        f'devecocli create --app-name {project_name} '
+        f"devecocli create --app-name {app_name} "
         f'--project-path "{dest_posix}" '
         f"--bundle-name {bundle} --api-level {api_level}"
     )
@@ -41,7 +53,7 @@ def create_harmony_project(
 def guess_bundle_name(work_dir: str, project_name: str) -> str:
     """Prefer applicationId from FuncSpec/overview.md when present."""
     overview = Path(work_dir) / "FuncSpec" / "overview.md"
-    default = f"com.example.{project_name.lower()}"
+    default = harmony_bundle_name(project_name)
     if not overview.exists():
         return default
     text = overview.read_text(encoding="utf-8", errors="replace")

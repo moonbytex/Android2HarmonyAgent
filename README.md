@@ -213,7 +213,7 @@ examples/Landing/
 
 **阶段 3**：`deveco check_lint` → `deveco build`，失败则修复至通过。
 
-**阶段 4**：`send_message(agent_name="code_test", kind="task")`。首次 `Run: full`；修复后再测用 `Run: retest`，并写明 `Changed files` / `Changed features/pages` / `Intended fixes`。复测集合由测试智能体决定，生成侧只提供变更事实。
+**阶段 4**：`send_message(agent_name="code_test", kind="task")`。首次 `Run: full`；修复后再测用 `Run: retest`，并写明 `Changed files` / `Changed features/pages` / `Intended fixes`。复测只跑上一轮 FAIL 和 SKIPPED，已经通过的用例不再测试。
 
 **阶段 5**：依据测试智能体最后一轮回复与 `TestReport/{version}.md` 的 Status 表。仅 `all passed` 视为通过（TestSpec 全部用例为 PASS，含上一轮 `carried` 的 PASS）。每个 FAIL 的用例编号（TC-n）算一个错误；同一 TC 再次失败仍是同一错误。对该 FAIL 若修复次数小于 3：修复后回到阶段 3，再请求**选择性复测**。已修满 3 次的 FAIL 不再改代码，报告里保留。ProgSpec 追加 `- [repair] TC-n attempt k/3: …`。剩余 FAIL 都是已达上限的 TC 时进入阶段 6 的 skip。
 
@@ -223,11 +223,11 @@ examples/Landing/
 
 不直接操作界面，不读不改鸿蒙 `.ets` / `.ts`，不执行 `build` / `check_lint`。
 
-**阶段 1**：阅读本版本验收标准与实现文档。`TestSpec/{version}.md` 已存在时可按本版本修订，否则新写。只覆盖本版本页面；操作为点击、输入、滑动、返回；不可截图观察的条目改为「对应按钮可见」或删除。
+**阶段 1**：阅读本版本验收标准与实现文档。`TestSpec/{version}.md` 已存在时可按本版本修订，否则新写。只覆盖本版本页面；用例数量不宜过多，每条用例的步骤应限于二至五步；操作为点击、输入、滑动、返回；不可截图观察的条目改为「对应按钮可见」或删除。Toast 以及其它呈现时间短暂、旋即消失的界面效果不得作为步骤的界面期望，因其未必能被截图捕捉；若验收标准仅在于呈现此类效果，应改为可被截图稳定观察的界面状态，或略去该项。音视频等进度条不得安排点击定位或滑动测试，因进度条上的坐标难以准确取得。
 
 **阶段 2**：每次收到测试任务都重新 `device_list` + `deveco run skip_build=true`（卸载、安装已有产物并启动），不得因应用已装而跳过。生成侧已编译，测试侧不再编译。
 
-**阶段 3**：每次任务先按 `Run` 决定派哪些用例，再按 TestSpec 顺序一次一条调度执行者。`Run: full`（或尚无本版本结果）从 TC-1 跑完全部用例。`Run: retest` 只派上一轮 FAIL、SKIPPED，以及与 `Changed files` / `Changed features/pages` 有交集的上一轮 PASS；无关 PASS 标 `carried`，不派执行者。不要清空 `TestReport/{version}.md`，保持顶部 Status 表并按轮追加。PASS 则派集合中的下一例。FAIL 写入报告后继续其余已派用例：应用退出或无法恢复则 `run skip_build=true`，按各用例自己的初始状态继续；若后续用例依赖失败用例终态且该终态未到达，标 `SKIPPED (blocked by TC-n)`，独立用例继续。收到 FLAKE（黑屏）则重装并再派同一条 TC（该 TC 偶发重试最多 2 次），超过后记 FAIL `black screen (emulator)`。全部 TestSpec 用例结束（PASS / FAIL / SKIPPED，含 carried）后进入阶段 4。坐标写入跨版本 `PageMap.md`。
+**阶段 3**：每次任务先按 `Run` 决定派哪些用例，再按 TestSpec 顺序一次一条调度执行者。`Run: full`（或尚无本版本结果）从 TC-1 跑完全部用例。`Run: retest` 只派上一轮 FAIL 和 SKIPPED；已经 PASS 的用例标 `carried`，不再派执行者，即使变更说明写到了它的页面。不要清空 `TestReport/{version}.md`，保持顶部 Status 表并按轮追加。PASS 则派集合中的下一例。FAIL 写入报告后继续其余已派用例：应用退出或无法恢复则 `run skip_build=true`，按各用例自己的初始状态继续；若后续用例依赖失败用例终态且该终态未到达，标 `SKIPPED (blocked by TC-n)`，独立用例继续。收到 FLAKE（黑屏）则重装并再派同一条 TC（该 TC 偶发重试最多 2 次），超过后记 FAIL `black screen (emulator)`。全部 TestSpec 用例结束（PASS / FAIL / SKIPPED，含 carried）后进入阶段 4。`PageMap.md` 只记到过的页面上可复用控件的中心点（导航、Tab、主按钮、列表入口），不记键盘键、滚动落点和一次性坐标。
 
 **阶段 4**：全部用例结束（PASS / FAIL / SKIPPED）后，在**最后一轮回复**中输出：
 
@@ -245,9 +245,9 @@ Y 为 TestSpec 用例总数，X 为 Status 中 PASS 数（含 carried）；SKIPP
 
 **阶段 1**：阅读指定 TC 与 PageMap。
 
-**阶段 2**：导航到用例初始页（Home/Back 或 PageMap 坐标；不可见则先滚动再 `layout`），截图确认；否则直接输出结果。
+**阶段 2**：导航到用例初始页（Home/Back 或 PageMap 中心点；不可见则先滚动）。截图规则见阶段 3。
 
-**阶段 3**：按步骤操作。优先 PageMap；没有则 `layout` 再 click/text/swipe。`layout` 矩形为 `[x1,y1,x2,y2]`：左上角 `(x1,y1)`，右下角 `(x2,y2)`，仅含可见节点。`layout` 永不截图。只在确认初始页或必须判定的步骤设置 `screenshot_name`；中间点击放入一次 `steps`（或不带 `screenshot_name` 的 click）。有 `screenshot_name` 或 `action=screenshot` 时工具结果才带图片，无需再 `read`。滑动后画面几乎不动，或点击无跳转/点错控件：先 `layout` 再重试该动作，每步最多 2 次重试（合计 3 次）；`layout` 里没有该控件则直接 FAIL。功能性 FAIL（点成功但页面仍错、应用退出）不重试。全黑/空白/无应用界面视为模拟器偶发，记 `FLAKE` / `black screen`。安卓截图作样式参考，容许少量差异。最后一轮回复输出该用例 PASS/FAIL/FLAKE、是否 layout 重试、判定用截图路径、新发现坐标。
+**阶段 3**：按步骤操作。优先 PageMap 中心点；没有则 `layout` 取矩形中心 `((x1+x2)/2, (y1+y2)/2)` 再操作。需要点击、滑动、输入或按键之后的图时，把 `screenshot_name` 和该操作放在同一次 `deveco_ui` 调用里，不要做完再补 `action=screenshot`。连续几次点击、滑动、输入或按键、只需要最后一屏时，用一次 `steps` 加一个 `screenshot_name`。不需要看到操作之后的屏幕就不传 `screenshot_name`。并没有这些操作、只要当前屏时，使用 `action=screenshot`。`layout` 只返回文本。滑动没动画面，或点错控件、点击无效果时，先 `layout` 再重试，每步最多 2 次；`layout` 里没有该控件则直接 FAIL。点中了但页面仍错、或应用退出时不重试。全黑、空白或无应用界面视为模拟器偶发，记 `FLAKE` / `black screen`。安卓截图作样式参考，容许少量差异。最后一轮回复输出该用例 PASS/FAIL/FLAKE、是否 layout 重试、判定用截图路径、发现的中心点。
 
 ## 工具说明
 
@@ -260,7 +260,7 @@ Y 为 TestSpec 用例总数，X 为 Status 中 PASS 数（含 carried）；SKIPP
 | `glob` / `grep` | 查找与正则搜索，跳过构建依赖目录与 `_runs/` |
 | `bash` | Git Bash，多命令用 `&&`。cwd 为工作目录。理解阶段用来跑截图介绍程序；生成阶段用来 `cp -r` |
 | `deveco` | `check_lint` / `build`（生成用）；`run` 固定卸载再安装启动，`skip_build=true` 时不编译（测试用）；`device_list` / `emulator_list` / `emulator_start` |
-| `deveco_ui` | 仅执行者。`layout` 只返回文本且不截图。click/swipe/text/key_event 默认只返回文本；设置 `screenshot_name` 或 `action=screenshot` 时才截图并把图片放进工具结果。可选 `steps`：JSON 数组按序执行手势，每步不截图，仅在顶层有 `screenshot_name` 时于最后一步后截一张。PNG 写入 `{work_dir}/images/`，不覆盖同名文件。点击等使用坐标 |
+| `deveco_ui` | 仅执行者。一次调用完成点击、滑动、输入或 Home/Back；需要该操作之后的图时把 `screenshot_name` 放在同一次调用，不要做完再补 `action=screenshot`。连续的点击、滑动、输入或按键用 `steps`，只在最后一次操作后截一张。不需要看到操作之后的屏幕就不传 `screenshot_name`。并没有这些操作、只要当前屏时使用 `action=screenshot`。`layout` 只返回文本。点击用中心点 `((x1+x2)/2, (y1+y2)/2)`。PNG 写入 `{work_dir}/images/` |
 | `send_message` | 跨智能体唯一通道。`kind=task` 启动对方；`kind=signal` 结束版本，不跑测试 |
 
 `create` 不在工具里，由运行时在版本循环前执行。

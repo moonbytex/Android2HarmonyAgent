@@ -60,7 +60,7 @@ On failure, fix and retry until both pass.
 send_message(agent_name="code_test", kind="task", prompt="...")
 ```
 
-The test agent chooses which cases to run from the change description.
+The test agent, on a retest, runs only last-round FAIL and SKIPPED cases. Cases that already passed are not run again.
 
 Use the first prompt when this version has not been tested yet: `TestReport/{version}.md` is missing, or it has no TC results in Status. Do not use it after a code repair.
 

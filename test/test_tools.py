@@ -13,7 +13,7 @@ if str(ROOT) not in sys.path:
 
 from core.tools import execute_tool, get_tool_definitions
 from core.tools.bash import find_git_bash, to_posix
-from core.tools.deveco_ui import tool_deveco_ui
+from core.tools.deveco_ui import _hdc_command, tool_deveco_ui
 from core.tools.fs import is_android_tree
 
 PNG_1x1 = base64.b64decode(
@@ -259,13 +259,52 @@ class DevEcoUiValidationTests(unittest.TestCase):
         result = tool_deveco_ui(action="dircfling", work_dir=".")
         self.assertEqual(result.get("type"), "error")
 
-    def test_screenshot_command_uses_quoted_forward_slash_path(self):
+    def _patch_hdc(self, calls):
         from unittest.mock import patch
 
-        captured = {}
+        def fake_hdc(args, timeout=30, cwd=None):
+            calls.append((list(args), None if cwd is None else str(cwd)))
+            if args[:2] == ["file", "recv"] and cwd is not None:
+                name = Path(args[2]).name
+                dest = Path(cwd) / "images" / name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(PNG_1x1)
+            return {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+                "duration_ms": 1,
+                "truncated": False,
+            }
 
-        def fake_bash(command, cwd, timeout=120, max_bytes=65536):
-            captured["command"] = command
+        return patch("core.tools.deveco_ui._hdc", side_effect=fake_hdc)
+
+    def test_screenshot_uses_hdc_screencap_and_recv(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._patch_hdc(calls):
+                result = tool_deveco_ui(action="screenshot", screenshot_name="click", work_dir=tmp)
+        self.assertEqual(
+            calls[0][0],
+            ["shell", "uitest", "screenCap", "-p", "/data/local/tmp/click.png"],
+        )
+        self.assertEqual(calls[1][0], ["file", "recv", "/data/local/tmp/click.png", "images/"])
+        self.assertEqual(result.get("type"), "image")
+        self.assertTrue(str(result.get("path", "")).endswith("click.png"))
+
+    def test_empty_screenshot_is_retried_then_accepted(self):
+        from unittest.mock import patch
+
+        calls = []
+        recvs = {"n": 0}
+
+        def fake_hdc(args, timeout=30, cwd=None):
+            calls.append(list(args))
+            if args[:2] == ["file", "recv"] and cwd is not None:
+                recvs["n"] += 1
+                dest = Path(cwd) / "images" / Path(args[2]).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"" if recvs["n"] == 1 else PNG_1x1)
             return {
                 "exit_code": 0,
                 "stdout": "",
@@ -275,86 +314,102 @@ class DevEcoUiValidationTests(unittest.TestCase):
             }
 
         with tempfile.TemporaryDirectory() as tmp:
-            with patch("core.tools.deveco.run_git_bash", side_effect=fake_bash):
-                tool_deveco_ui(action="screenshot", screenshot_name="click", work_dir=tmp)
-        cmd = captured["command"]
-        self.assertIn("--path", cmd)
-        self.assertNotIn("--path C:\\", cmd)
-        self.assertRegex(cmd, r'--path "[A-Za-z]:/')
+            with patch("core.tools.deveco_ui._hdc", side_effect=fake_hdc), patch(
+                "core.tools.deveco_ui.time.sleep"
+            ):
+                result = tool_deveco_ui(action="screenshot", screenshot_name="empty", work_dir=tmp)
+            shot = Path(tmp) / "images" / "empty.png"
+            self.assertEqual(result.get("type"), "image")
+            self.assertTrue(shot.is_file())
+            self.assertGreater(shot.stat().st_size, 0)
+        self.assertEqual(recvs["n"], 2)
+        screencaps = [c for c in calls if c[:3] == ["shell", "uitest", "screenCap"]]
+        self.assertEqual(len(screencaps), 2)
 
-    def test_screenshot_recovers_file_written_to_cli_path(self):
+    def test_persistent_empty_screenshot_is_an_error(self):
         from unittest.mock import patch
 
+        recvs = {"n": 0}
+
+        def fake_hdc(args, timeout=30, cwd=None):
+            if args[:2] == ["file", "recv"] and cwd is not None:
+                recvs["n"] += 1
+                dest = Path(cwd) / "images" / Path(args[2]).name
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(b"")
+            return {
+                "exit_code": 0,
+                "stdout": "",
+                "stderr": "",
+                "duration_ms": 1,
+                "truncated": False,
+            }
+
         with tempfile.TemporaryDirectory() as tmp:
-            work = Path(tmp) / "work"
-            work.mkdir()
-            wrong = Path(tmp) / "VS Code" / "Usersbroonimagesclick.png"
-            wrong.parent.mkdir(parents=True)
-            wrong.write_bytes(PNG_1x1)
-
-            def fake_cli(args, cwd, timeout=30, max_bytes=8192):
-                return {
-                    "exit_code": 0,
-                    "stdout": f"\x1b[32mScreenshot saved to {wrong}\x1b[39m",
-                    "stderr": "",
-                    "duration_ms": 1,
-                    "truncated": False,
-                }
-
-            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
-                result = tool_deveco_ui(
-                    action="screenshot",
-                    screenshot_name="click",
-                    work_dir=str(work),
-                )
-            self.assertEqual(result.get("type"), "image")
-            self.assertTrue((work / "images" / "click.png").exists())
+            with patch("core.tools.deveco_ui._hdc", side_effect=fake_hdc), patch(
+                "core.tools.deveco_ui.time.sleep"
+            ):
+                result = tool_deveco_ui(action="screenshot", screenshot_name="blank", work_dir=tmp)
+            self.assertEqual(result.get("type"), "error")
+            self.assertIn("empty", result.get("content", ""))
+            self.assertFalse((Path(tmp) / "images" / "blank.png").exists())
+        self.assertEqual(recvs["n"], 3)
 
     def test_click_also_requests_screenshot_after_action(self):
-        from unittest.mock import patch
-
         calls = []
-
-        def fake_cli(args, cwd, timeout=30, max_bytes=8192):
-            calls.append(list(args))
-            return {
-                "exit_code": 0,
-                "stdout": "",
-                "stderr": "",
-                "duration_ms": 1,
-                "truncated": False,
-            }
-
         with tempfile.TemporaryDirectory() as tmp:
-            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+            with self._patch_hdc(calls):
                 tool_deveco_ui(action="click", x=10, y=20, screenshot_name="step1", work_dir=tmp)
-        self.assertGreaterEqual(len(calls), 2)
-        self.assertEqual(calls[0][:2], ["ui", "click"])
-        self.assertEqual(calls[1][:3], ["ui", "screenshot", "--path"])
-        self.assertNotIn("\\", calls[1][3])
+        self.assertEqual(
+            calls[0][0],
+            ["shell", "uitest", "uiInput", "click", "10", "20"],
+        )
+        self.assertEqual(
+            calls[1][0],
+            ["shell", "uitest", "screenCap", "-p", "/data/local/tmp/step1.png"],
+        )
+        self.assertEqual(calls[2][0][:2], ["file", "recv"])
 
     def test_click_without_screenshot_name_skips_screenshot(self):
-        from unittest.mock import patch
-
         calls = []
-
-        def fake_cli(args, cwd, timeout=30, max_bytes=8192):
-            calls.append(list(args))
-            return {
-                "exit_code": 0,
-                "stdout": "",
-                "stderr": "",
-                "duration_ms": 1,
-                "truncated": False,
-            }
-
         with tempfile.TemporaryDirectory() as tmp:
-            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+            with self._patch_hdc(calls):
                 result = tool_deveco_ui(action="click", x=10, y=20, work_dir=tmp)
         self.assertEqual(len(calls), 1)
-        self.assertEqual(calls[0][:2], ["ui", "click"])
-        self.assertNotIn("screenshot", " ".join(str(a) for a in calls[0]))
+        self.assertEqual(calls[0][0], ["shell", "uitest", "uiInput", "click", "10", "20"])
         self.assertEqual(result, "click ok at (10, 20)")
+
+    def test_hdc_ui_commands(self):
+        calls = []
+        with tempfile.TemporaryDirectory() as tmp:
+            with self._patch_hdc(calls):
+                tool_deveco_ui(action="doubleclick", x=1, y=2, work_dir=tmp)
+                tool_deveco_ui(action="longclick", x=3, y=4, work_dir=tmp)
+                tool_deveco_ui(action="swipe", x=1, y=2, x2=3, y2=4, work_dir=tmp)
+                tool_deveco_ui(action="fling", x=1, y=2, x2=3, y2=4, work_dir=tmp)
+                tool_deveco_ui(action="drag", x=1, y=2, x2=3, y2=4, work_dir=tmp)
+                tool_deveco_ui(action="dircfling", direction="left", work_dir=tmp)
+                tool_deveco_ui(action="dircfling", direction="right", work_dir=tmp)
+                tool_deveco_ui(action="dircfling", direction="up", work_dir=tmp)
+                tool_deveco_ui(action="dircfling", direction="down", work_dir=tmp)
+                tool_deveco_ui(action="text", text="hello", work_dir=tmp)
+                tool_deveco_ui(action="text", text="hello", x=9, y=8, work_dir=tmp)
+        cmds = [item[0] for item in calls]
+        self.assertEqual(
+            _hdc_command(["shell", "uitest", "uiInput", "click", "10", "20"]),
+            ["hdc", "shell", "uitest", "uiInput", "click", "10", "20"],
+        )
+        self.assertEqual(cmds[0], ["shell", "uitest", "uiInput", "doubleClick", "1", "2"])
+        self.assertEqual(cmds[1], ["shell", "uitest", "uiInput", "longClick", "3", "4"])
+        self.assertEqual(cmds[2], ["shell", "uitest", "uiInput", "swipe", "1", "2", "3", "4"])
+        self.assertEqual(cmds[3], ["shell", "uitest", "uiInput", "fling", "1", "2", "3", "4"])
+        self.assertEqual(cmds[4], ["shell", "uitest", "uiInput", "drag", "1", "2", "3", "4"])
+        self.assertEqual(cmds[5], ["shell", "uitest", "uiInput", "dircFling", "0"])
+        self.assertEqual(cmds[6], ["shell", "uitest", "uiInput", "dircFling", "1"])
+        self.assertEqual(cmds[7], ["shell", "uitest", "uiInput", "dircFling", "2"])
+        self.assertEqual(cmds[8], ["shell", "uitest", "uiInput", "dircFling", "3"])
+        self.assertEqual(cmds[9], ["shell", "uitest", "uiInput", "text", "hello"])
+        self.assertEqual(cmds[10], ["shell", "uitest", "uiInput", "inputText", "9", "8", "hello"])
 
     def test_layout_ignores_screenshot_name(self):
         from unittest.mock import patch
@@ -384,38 +439,28 @@ class DevEcoUiValidationTests(unittest.TestCase):
         self.assertIn("layout text", result)
 
     def test_steps_run_then_one_screenshot_if_named(self):
-        from unittest.mock import patch
-
         calls = []
-
-        def fake_cli(args, cwd, timeout=30, max_bytes=8192):
-            calls.append(list(args))
-            return {
-                "exit_code": 0,
-                "stdout": "",
-                "stderr": "",
-                "duration_ms": 1,
-                "truncated": False,
-            }
-
         steps = [
             {"action": "click", "x": 10, "y": 20},
             {"action": "click", "x": 30, "y": 40},
         ]
         with tempfile.TemporaryDirectory() as tmp:
-            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+            with self._patch_hdc(calls):
                 tool_deveco_ui(steps=steps, screenshot_name="after", work_dir=tmp)
-            self.assertEqual(len(calls), 3)
-            self.assertEqual(calls[0][:4], ["ui", "click", "10", "20"])
-            self.assertEqual(calls[1][:4], ["ui", "click", "30", "40"])
-            self.assertEqual(calls[2][:3], ["ui", "screenshot", "--path"])
+            self.assertEqual(calls[0][0], ["shell", "uitest", "uiInput", "click", "10", "20"])
+            self.assertEqual(calls[1][0], ["shell", "uitest", "uiInput", "click", "30", "40"])
+            self.assertEqual(
+                calls[2][0],
+                ["shell", "uitest", "screenCap", "-p", "/data/local/tmp/after.png"],
+            )
+            self.assertEqual(calls[3][0][:2], ["file", "recv"])
 
             calls.clear()
-            with patch("core.tools.deveco_ui.run_devecocli", side_effect=fake_cli):
+            with self._patch_hdc(calls):
                 result = tool_deveco_ui(steps=json.dumps(steps), work_dir=tmp)
             self.assertEqual(len(calls), 2)
-            self.assertEqual(calls[0][:2], ["ui", "click"])
-            self.assertEqual(calls[1][:2], ["ui", "click"])
+            self.assertEqual(calls[0][0], ["shell", "uitest", "uiInput", "click", "10", "20"])
+            self.assertEqual(calls[1][0], ["shell", "uitest", "uiInput", "click", "30", "40"])
             self.assertIn("click ok at (10, 20)", result)
             self.assertIn("click ok at (30, 40)", result)
 

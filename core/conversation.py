@@ -23,7 +23,10 @@ def _usable_image_url(url: str) -> bool:
     text = url.strip()
     if not text or "[omitted" in text:
         return False
-    return text.startswith(("data:", "http://", "https://"))
+    if text.startswith("data:"):
+        payload = text.split(",", 1)[1] if "," in text else ""
+        return bool(payload.strip())
+    return text.startswith(("http://", "https://"))
 
 
 def _path_from_image_caption(text: str) -> str:
@@ -43,7 +46,14 @@ def _reload_image_url(path: str, work_dir: str) -> Optional[dict]:
     target = resolve_path(path, work_dir or ".")
     if not _is_image_file(target):
         return None
+    try:
+        if target.stat().st_size < 24:
+            return None
+    except OSError:
+        return None
     img = _read_image(target)
+    if not (img.get("data") or "").strip():
+        return None
     return {
         "type": "image_url",
         "image_url": {

@@ -1,9 +1,7 @@
-"""DevEco CLI UI tool: layout / screenshot / tap / swipe, plus Home/Back via hdc."""
+"""UI tool: layout via DevEco CLI; gestures and screenshots via hdc."""
 
 import json
 import os
-import re
-import shutil
 import subprocess
 import time
 from datetime import datetime
@@ -14,8 +12,12 @@ from core.tools.bash import format_bash_result
 from core.tools.deveco import run_devecocli
 from core.tools.fs import _read_image
 
-_ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
-_SAVED_RE = re.compile(r"Screenshot saved to\s+(.+)", re.I)
+_CLICK_COMMAND = {
+    "click": "click",
+    "doubleclick": "doubleClick",
+    "longclick": "longClick",
+}
+_DIRCFLING_CODE = {"left": "0", "right": "1", "up": "2", "down": "3"}
 
 UI_ACTIONS = (
     "screenshot",
@@ -51,19 +53,77 @@ def _device_flag() -> list[str]:
     return ["--device", device] if device else []
 
 
-def _cli_file_path(path: Path) -> str:
-    """Absolute path with forward slashes so Git Bash does not eat backslashes."""
-    return str(Path(path).resolve()).replace("\\", "/")
+def _hdc_command(args: list[str]) -> list[str]:
+    device = os.environ.get("A2H_DEVICE", "").strip()
+    cmd = ["hdc"]
+    if device:
+        cmd += ["-t", device]
+    return cmd + args
 
 
-def _saved_screenshot_path(stdout: str) -> Optional[Path]:
-    text = _ANSI_RE.sub("", stdout or "")
-    match = _SAVED_RE.search(text)
-    if not match:
-        return None
-    raw = match.group(1).strip().strip('"')
-    found = Path(raw)
-    return found if found.is_file() else None
+def _hdc(args: list[str], timeout: int = 30, cwd: Path = None) -> dict:
+    cmd = _hdc_command(args)
+    t0 = time.perf_counter()
+    try:
+        proc = subprocess.run(
+            cmd,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            cwd=str(cwd) if cwd else None,
+        )
+        return {
+            "exit_code": proc.returncode,
+            "stdout": proc.stdout or "",
+            "stderr": proc.stderr or "",
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+            "truncated": False,
+        }
+    except FileNotFoundError:
+        return {
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": "hdc not found on PATH",
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+            "truncated": False,
+        }
+    except subprocess.TimeoutExpired:
+        return {
+            "exit_code": -1,
+            "stdout": "",
+            "stderr": "hdc command timed out",
+            "duration_ms": int((time.perf_counter() - t0) * 1000),
+            "truncated": False,
+        }
+
+
+def _hdc_ok(result: dict) -> bool:
+    return result.get("exit_code") in (0, None)
+
+
+_SCREENSHOT_ATTEMPTS = 3
+_SCREENSHOT_RETRY_S = 0.4
+_PNG_MAGIC = b"\x89PNG\r\n\x1a\n"
+_JPEG_MAGIC = b"\xff\xd8\xff"
+
+
+def _valid_image_file(path: Path) -> bool:
+    try:
+        if not path.is_file() or path.stat().st_size < 24:
+            return False
+        with path.open("rb") as f:
+            header = f.read(8)
+    except OSError:
+        return False
+    return header.startswith(_PNG_MAGIC) or header.startswith(_JPEG_MAGIC)
+
+
+def _discard_bad_image(path: Path) -> None:
+    try:
+        if path.exists() and not _valid_image_file(path):
+            path.unlink()
+    except OSError:
+        pass
 
 
 def _unique_png(work_dir: str, screenshot_name: str) -> Path:
@@ -81,53 +141,31 @@ def _unique_png(work_dir: str, screenshot_name: str) -> Path:
 
 def _take_screenshot(work_dir: str, screenshot_name: str, cwd: Path) -> dict:
     path = _unique_png(work_dir, screenshot_name)
-    args = ["ui", "screenshot", "--path", _cli_file_path(path)] + _device_flag()
-    result = run_devecocli(args, cwd=cwd, timeout=30, max_bytes=8192)
-    if not path.exists():
-        saved = _saved_screenshot_path(result.get("stdout") or "")
-        if saved is not None:
-            shutil.copy2(saved, path)
-    if not path.exists():
-        return {
-            "type": "error",
-            "content": "Screenshot failed: file was not created.\n" + format_bash_result(result),
-        }
-    img = _read_image(path)
-    return img
+    file_name = path.name
+    remote = f"/data/local/tmp/{file_name}"
+    last_detail = "Screenshot failed."
+    for attempt in range(_SCREENSHOT_ATTEMPTS):
+        if attempt:
+            time.sleep(_SCREENSHOT_RETRY_S)
+            _discard_bad_image(path)
+        captured = _hdc(["shell", "uitest", "screenCap", "-p", remote])
+        if not _hdc_ok(captured):
+            last_detail = "Screenshot failed.\n" + format_bash_result(captured)
+            continue
+        received = _hdc(["file", "recv", remote, "images/"], cwd=cwd)
+        if not _hdc_ok(received) or not path.exists():
+            last_detail = "Screenshot failed: file was not created.\n" + format_bash_result(received)
+            continue
+        if _valid_image_file(path):
+            return _read_image(path)
+        size = path.stat().st_size if path.exists() else 0
+        last_detail = f"Screenshot failed: file was empty or not an image ({size} bytes)."
+        _discard_bad_image(path)
+    return {"type": "error", "content": last_detail}
 
 
 def _hdc_key_event(key: str) -> dict:
-    t0 = time.perf_counter()
-    try:
-        proc = subprocess.run(
-            ["hdc", "shell", "uitest", "uiInput", "keyEvent", key],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-        return {
-            "exit_code": proc.returncode,
-            "stdout": proc.stdout or "",
-            "stderr": proc.stderr or "",
-            "duration_ms": int((time.perf_counter() - t0) * 1000),
-            "truncated": False,
-        }
-    except FileNotFoundError:
-        return {
-            "exit_code": -1,
-            "stdout": "",
-            "stderr": "hdc not found on PATH (needed for Home/Back key events)",
-            "duration_ms": int((time.perf_counter() - t0) * 1000),
-            "truncated": False,
-        }
-    except subprocess.TimeoutExpired:
-        return {
-            "exit_code": -1,
-            "stdout": "",
-            "stderr": "hdc keyEvent timed out",
-            "duration_ms": int((time.perf_counter() - t0) * 1000),
-            "truncated": False,
-        }
+    return _hdc(["shell", "uitest", "uiInput", "keyEvent", key])
 
 
 def _require_xy(x, y, label: str) -> Optional[str]:
@@ -165,10 +203,8 @@ def _run_gesture(
     text: str = "",
     direction: str = "",
     key: str = "",
-    cwd: Path = None,
 ):
     """Run one gesture. Returns {"ok": True, "caption": str} or {"ok": False, "error": dict}."""
-    extra = _device_flag()
     if action == "key_event":
         key_name = (key or "").strip()
         if key_name not in _KEY_EVENTS:
@@ -180,16 +216,17 @@ def _run_gesture(
                 },
             }
         result = _hdc_key_event(key_name)
-        if result.get("exit_code") not in (0, None) and result.get("stderr"):
+        if not _hdc_ok(result):
             return {"ok": False, "error": {"type": "error", "content": format_bash_result(result)}}
         return {"ok": True, "caption": f"key_event {key_name} ok"}
 
-    args = ["ui", action]
-    if action in ("click", "doubleclick", "longclick"):
+    if action in _CLICK_COMMAND:
         err = _require_xy(x, y, action)
         if err:
             return {"ok": False, "error": {"type": "error", "content": err}}
-        args += [str(int(x)), str(int(y))]
+        hdc_args = [
+            "shell", "uitest", "uiInput", _CLICK_COMMAND[action], str(int(x)), str(int(y)),
+        ]
     elif action in ("swipe", "fling", "drag"):
         if None in (x, y, x2, y2):
             return {
@@ -199,10 +236,14 @@ def _run_gesture(
                     "content": f"{action} requires x y x2 y2 coordinates.",
                 },
             }
-        args += [str(int(x)), str(int(y)), str(int(x2)), str(int(y2))]
+        hdc_args = [
+            "shell", "uitest", "uiInput", action,
+            str(int(x)), str(int(y)), str(int(x2)), str(int(y2)),
+        ]
     elif action == "dircfling":
         direction = (direction or "").strip().lower()
-        if direction not in ("up", "down", "left", "right"):
+        code = _DIRCFLING_CODE.get(direction)
+        if code is None:
             return {
                 "ok": False,
                 "error": {
@@ -210,25 +251,28 @@ def _run_gesture(
                     "content": "dircfling requires direction=up|down|left|right.",
                 },
             }
-        args += [direction]
+        hdc_args = ["shell", "uitest", "uiInput", "dircFling", code]
     elif action == "text":
         if not str(text or ""):
             return {
                 "ok": False,
                 "error": {"type": "error", "content": "text action requires the text parameter."},
             }
-        args += [str(text)]
         if x is not None and y is not None:
-            args += [str(int(x)), str(int(y))]
+            hdc_args = [
+                "shell", "uitest", "uiInput", "inputText",
+                str(int(x)), str(int(y)), str(text),
+            ]
+        else:
+            hdc_args = ["shell", "uitest", "uiInput", "text", str(text)]
     else:
         return {
             "ok": False,
             "error": {"type": "error", "content": f"Unhandled UI action: {action}"},
         }
 
-    args += extra
-    result = run_devecocli(args, cwd=cwd, timeout=30, max_bytes=8192)
-    if result.get("exit_code") not in (0, None) and result.get("stderr"):
+    result = _hdc(hdc_args)
+    if not _hdc_ok(result):
         return {
             "ok": False,
             "error": {"type": "error", "content": "UI action failed.\n" + format_bash_result(result)},
@@ -294,7 +338,6 @@ def tool_deveco_ui(
                 text=step.get("text") or "",
                 direction=step.get("direction") or "",
                 key=step.get("key") or "",
-                cwd=cwd,
             )
             if not out.get("ok"):
                 return out["error"]
@@ -325,7 +368,6 @@ def tool_deveco_ui(
         text=text,
         direction=direction,
         key=key,
-        cwd=cwd,
     )
     if not out.get("ok"):
         return out["error"]
@@ -338,16 +380,19 @@ TOOLS = [
         "function": {
             "name": "deveco_ui",
             "description": (
-                "Purpose: Inspect and interact with the HarmonyOS emulator UI via DevEco CLI. "
-                "When to use: dump the visible layout as text, tap/swipe/type, batch consecutive "
-                "gestures, or screenshot the current screen. "
-                "Caveats: screenshot (and image in the tool result) only when action=screenshot or "
-                "screenshot_name is set. layout never screenshots; ignore screenshot_name. "
-                "Consecutive gestures: pass steps as a JSON array and observe once after the last "
-                "step. layout rectangles are [x1,y1,x2,y2]: (x1,y1) top-left, (x2,y2) bottom-right. "
-                "layout is not saved to disk and only includes on-screen nodes; scroll first. "
-                "Clicks use coordinates from layout or PageMap. "
-                "key_event supports only Home/Back (via hdc). "
+                "Purpose: One deveco_ui call clicks, swipes, types, or presses Home or Back, and "
+                "if screenshot_name is set it takes one picture after that action in the same call. "
+                "Do not finish the click, swipe, type, or key and then call action=screenshot. "
+                "When to use: when one click, swipe, type, or key needs a picture after it, set "
+                "screenshot_name on that call. When several of those actions run in a row and you "
+                "only need the picture after the last one, pass steps and one screenshot_name. "
+                "When you do not need to see the screen after the action, omit screenshot_name. "
+                "When you are not clicking, swiping, typing, or pressing a key and only need a "
+                "picture of the current screen, use action=screenshot. "
+                "Caveats: layout returns text only and never screenshots. Rectangles are [x1,y1,x2,y2] "
+                "(top-left, bottom-right), on-screen nodes only; scroll first. "
+                "If there is no center point, layout first, then click ((x1+x2)/2, (y1+y2)/2). "
+                "key_event is Home or Back only. "
                 "A fully black or empty screenshot is an emulator flake, not a functional FAIL; "
                 "retry screenshot then Home before marking FLAKE."
             ),
@@ -381,18 +426,20 @@ TOOLS = [
                     "screenshot_name": {
                         "type": "string",
                         "description": (
-                            "Optional PNG stem without path or extension, saved under images/. "
-                            "Set only when a screenshot is needed. Required for action=screenshot "
-                            "only as the file stem; omitted names are auto-generated."
+                            "PNG stem, no path or extension, saved under images/. "
+                            "Set it on the same call as the click, swipe, type, or key when you need "
+                            "the picture after that action, and do not follow with action=screenshot. "
+                            "Omit it when you do not need to see the screen. "
+                            "action=screenshot uses it as the file stem; an omitted name is auto-generated."
                         ),
                     },
                     "steps": {
                         "type": "array",
                         "description": (
-                            "JSON array of gesture objects "
+                            "JSON array of clicks, swipes, typing, or keys "
                             "[{action, x, y, x2, y2, text, direction, key}, ...]. "
-                            "Runs in order with no per-step screenshot. "
-                            "If screenshot_name is set, one screenshot after the last step."
+                            "They run in order, and no picture is taken between them. "
+                            "If screenshot_name is set, one picture is taken after the last action."
                         ),
                         "items": {
                             "type": "object",
